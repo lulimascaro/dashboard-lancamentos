@@ -1779,23 +1779,36 @@ function semelhanca(a, b) {
 }
 
 // leitor de CSV simples (aspas, vírgulas dentro de aspas, quebras de linha \r\n)
+// Copia os trechos entre caracteres especiais de uma vez (slice), em vez de letra a letra:
+// o mesmo resultado, bem mais rápido em arquivos grandes (ex.: taxonomia com 180 mil linhas).
 function lerCsv(texto, sep) {
+  const ASPAS = 34, LF = 10, CR = 13, SEP = sep.charCodeAt(0);
   const linhas = [];
-  let linha = [], campo = '', aspas = false;
-  for (let i = 0; i < texto.length; i++) {
-    const c = texto[i];
+  let linha = [], campo = '', aspas = false, ini = 0;
+  const n = texto.length;
+  for (let i = 0; i < n; i++) {
+    const c = texto.charCodeAt(i);
     if (aspas) {
-      if (c === '"') { if (texto[i + 1] === '"') { campo += '"'; i++; } else aspas = false; } else campo += c;
-    } else if (c === '"') aspas = true;
-    else if (c === sep) { linha.push(campo); campo = ''; }
-    else if (c === '\n' || c === '\r') {
-      if (c === '\r' && texto[i + 1] === '\n') i++;
-      linha.push(campo); campo = '';
+      if (c !== ASPAS) continue;
+      campo += texto.slice(ini, i);
+      if (texto.charCodeAt(i + 1) === ASPAS) { campo += '"'; i++; } else aspas = false;
+      ini = i + 1;
+    } else if (c === ASPAS) {
+      campo += texto.slice(ini, i);
+      aspas = true;
+      ini = i + 1;
+    } else if (c === SEP) {
+      linha.push(campo + texto.slice(ini, i)); campo = '';
+      ini = i + 1;
+    } else if (c === LF || c === CR) {
+      linha.push(campo + texto.slice(ini, i)); campo = '';
+      if (c === CR && texto.charCodeAt(i + 1) === LF) i++;
+      ini = i + 1;
       if (linha.some((x) => x !== '')) linhas.push(linha);
       linha = [];
-    } else campo += c;
+    }
   }
-  linha.push(campo);
+  linha.push(campo + texto.slice(ini));
   if (linha.some((x) => x !== '')) linhas.push(linha);
   return linhas;
 }
@@ -3702,17 +3715,28 @@ async function aplicarTaxonomia() {
   estado.tax.casaram = null;
   const mapa = estado.tax.mapa;
   if (!mapa) return;
-  // a taxonomia vira uma tabela lida pelo DuckDB a partir de um CSV montado na memória (rápido com 180 mil códigos)
-  const q = (v) => '"' + String(v ?? '').replace(/"/g, '""') + '"';
+  // A tabela "tax" do DuckDB recebe só os códigos da taxonomia que existem na base carregada
+  // (a taxonomia inteira continua no navegador, para a Categorização e as exportações).
+  // A junção com a base é feita no DuckDB, por cd_apresentacao.
   const colsX = ATRIBS_TAX.map((a) => a.key);
-  const partes = [['sku', 'n1', 'n2', 'n3', 'n4', 'n5', ...colsX].join(';')];
-  mapa.forEach((v, cod) => { partes.push([cod, ...v.n, ...colsX.map((k) => (v.x || {})[k] || '')].map(q).join(';')); });
-  if (estado.arquivoTax) { try { await estado.db.dropFile(estado.arquivoTax); } catch { /* ignora */ } }
-  estado.arquivoTax = `tax_${Date.now()}.csv`;
-  await estado.db.registerFileText(estado.arquivoTax, partes.join('\n'));
-  await c.query(`CREATE OR REPLACE TABLE tax AS SELECT * FROM read_csv(${sqlTexto(estado.arquivoTax)}, delim=';', header=true, all_varchar=true, quote='"', escape='"')`);
-  await estado.db.dropFile(estado.arquivoTax);
-  estado.arquivoTax = null;
+  const colsTax = ['sku', 'n1', 'n2', 'n3', 'n4', 'n5', ...colsX];
+  await c.query(`CREATE OR REPLACE TABLE tax (${colsTax.map((k) => `${k} VARCHAR`).join(', ')})`);
+  const skusBase = (await consultar('SELECT DISTINCT sku FROM fato')).map((l) => l.sku);
+  const q = (v) => '"' + String(v ?? '').replace(/"/g, '""') + '"';
+  const partes = [];
+  for (const cod of skusBase) {
+    const v = mapa.get(cod);
+    if (v) partes.push([cod, ...v.n, ...colsX.map((k) => (v.x || {})[k] || '')].map(q).join(';'));
+  }
+  if (partes.length) {
+    if (estado.arquivoTax) { try { await estado.db.dropFile(estado.arquivoTax); } catch { /* ignora */ } }
+    estado.arquivoTax = `tax_${Date.now()}.csv`;
+    await estado.db.registerFileText(estado.arquivoTax, [colsTax.join(';'), ...partes].join('\n'));
+    await c.query(`INSERT INTO tax SELECT * FROM read_csv(${sqlTexto(estado.arquivoTax)}, delim=';', header=true, quote='"', escape='"',
+      columns={${colsTax.map((k) => `'${k}': 'VARCHAR'`).join(', ')}})`);
+    await estado.db.dropFile(estado.arquivoTax);
+    estado.arquivoTax = null;
+  }
   // N1–N5: "-" ou vazio = sem detalhamento
   const nivel = (k) => `CASE WHEN COALESCE(TRIM(t.n${k}), '') IN ('', '-') THEN '${SEM_DETALHAMENTO}' ELSE TRIM(t.n${k}) END`;
   const atrib = (k) => `CASE WHEN COALESCE(TRIM(t.${k}), '') IN ('', '-') THEN '${SEM_INFORMACAO}' ELSE TRIM(t.${k}) END`;

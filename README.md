@@ -76,6 +76,10 @@ A chave é `cd_apresentacao`, e a taxonomia substitui as colunas que vierem na b
 Ordem de prioridade: 1) taxonomia salva **neste navegador** (carregada na tela inicial ou editada na
 página Categorização); 2) `taxonomia.csv` na raiz do repositório, se existir; 3) as colunas da própria base.
 
+A taxonomia é lida uma vez ao abrir a página e fica inteira na memória do navegador (para a Categorização e as
+exportações). Ao carregar uma base, só os códigos dela que existem na taxonomia são passados ao motor de dados,
+que junta as duas por `cd_apresentacao`; por isso o tamanho do `taxonomia.csv` quase não pesa no tempo de carga.
+
 A taxonomia pode trazer também `Concentracao`, `Quantidade`, `Quantidade Num`, `PADRÃO SKU`,
 `Classif. Mol. 1` e `Classif. Mol. 2`: para os códigos dela, esses valores substituem os da base (os códigos
 fora dela ficam com os da base). "-" nos níveis N1–N5 aparece como "(sem detalhamento)"; "-" ou vazio nas
