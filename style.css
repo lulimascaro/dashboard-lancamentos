@@ -565,3 +565,8 @@ body {
 .radar-bloco summary { cursor: pointer; padding: 8px 12px; font-weight: 700; color: var(--cinza-escuro); }
 .radar-bloco summary small { font-weight: 400; color: #777; }
 @media (max-width: 980px) { .radar-topo { grid-template-columns: 1fr; } }
+
+/* Lançamentos Mapa: bolha sob o mouse destacada na Legenda, com o mês de vida */
+#legenda-lmapa .leg-item.em-foco { background: #FFF3C4; box-shadow: inset 3px 0 0 var(--amarelo); flex-wrap: wrap; }
+#legenda-lmapa .leg-item.em-foco .leg-nome { white-space: normal; font-weight: 600; flex: 1; }
+.leg-vida { flex-basis: 100%; padding-left: 20px; font-size: 11.5px; font-weight: 700; color: var(--azul); }

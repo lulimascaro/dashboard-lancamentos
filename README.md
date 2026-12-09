@@ -47,6 +47,11 @@ empilhadas**: RCD MAT atual por "Legenda", segmentado em **Lançamentos** (os la
 **Em descontinuação** (RCD MAT atual 30/50/70% ou mais abaixo do maior MAT entre MAT-4 e MAT-1) e **Maduros**
 (os demais).
 
+Ao passar o mouse numa bolha, o quadro **Legenda** destaca essa bolha e mostra em que **mês de vida** está o
+lançamento (ex.: "10º mês"; M1 = mês de lançamento, contando até o último mês com dados). Se a bolha junta vários
+lançamentos (por Corporação, por exemplo), aparece o intervalo ("do 5º ao 33º mês") e a caixa de detalhes lista
+cada lançamento com o seu mês.
+
 ## Portfólio
 
 A página **Portfólio** mostra uma matriz Linhas × Colunas em mapa de calor (RCD, UND ou Preço =

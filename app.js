@@ -4943,6 +4943,10 @@ function desenharGraficoLmapa() {
     const g0 = echarts.init(el);
     estado.graficos['grafico-lmapa'] = g0;
     g0.on('click', (p) => { if (p.seriesType === 'scatter' && p.data && p.data.grupo) clicarBolhaLmapa(p.data.grupo); });
+    // mouse numa bolha: a Legenda destaca a bolha e mostra o mês de vida do lançamento
+    g0.on('mouseover', (p) => { if (p.seriesType === 'scatter') marcarLegendaLmapa(p.seriesName); });
+    g0.on('mouseout', (p) => { if (p.seriesType === 'scatter') marcarLegendaLmapa(null); });
+    g0.on('globalout', () => marcarLegendaLmapa(null));
     // slicers: a faixa visível dos eixos filtra o resto da página (só no gráfico de bolhas)
     g0.on('datazoom', () => { if (tipoGraficoLmapa() !== 'bolhas') return; clearTimeout(M.tempoZoom); M.tempoZoom = setTimeout(lerZoomLmapa, 200); });
   }
@@ -4998,13 +5002,20 @@ function desenharGraficoLmapa() {
     tooltip: {
       trigger: 'item',
       formatter: (p) => {
+        const linhasVida = (x) => {
+          const v = mesesVidaLmapa(x);
+          if (!v.length) return '';
+          if (v.length === 1) return `<br>Mês de vida: <b>${v[0].k}º mês</b>`;
+          return `<br>Mês de vida: <b>${textoMesVidaLmapa(v)}</b><br>` + v.slice(0, 8).map((y) => `&nbsp;· ${escaparHtml(y.nome)}: ${y.k}º mês`).join('<br>')
+            + (v.length > 8 ? `<br>&nbsp;… e mais ${v.length - 8}` : '');
+        };
         const g = grupos.find((x) => x.g === p.seriesName);
         if (!g) return '';
         return `<b>${escaparHtml(g.g)}</b><br>
           Nº de SKUs: <b>${inteiro(g.skus)}</b> · lançamentos: ${inteiro(g.lancs)}<br>
           RCD: <b>${inteiro(g.r)}</b> (${percentual(divisao(g.r, M.totalGeral.r))})<br>
           UND: <b>${inteiro(g.u)}</b> (${percentual(divisao(g.u, M.totalGeral.u))})<br>
-          RCD/UND: <b>${reais(g.preco)}</b>${g.outros ? `<br>Outros: ${inteiro(g.membros.length)} itens` : ''}`;
+          RCD/UND: <b>${reais(g.preco)}</b>${g.outros ? `<br>Outros: ${inteiro(g.membros.length)} itens` : ''}${linhasVida(g)}`;
       },
     },
     grid: { left: 84, right: 150, top: 24, bottom: 84 },
@@ -5238,6 +5249,34 @@ async function desenharBarrasLmapa() {
     `Em descontinuação = RCD MAT atual ${pctQueda}% ou mais abaixo do seu maior MAT entre MAT-4 e MAT-1. Maduros = os demais.`,
     regra.escondidos ? `${inteiro(regra.escondidos)} itens fora do Top N não aparecem.` : '',
   ].filter(Boolean).join(' ');
+}
+
+// mês de vida de cada lançamento (M1 = mês de lançamento; conta até o último mês com dados da base)
+function mesesVidaLmapa(g) {
+  const N = estado.meses.length;
+  const ult = ((estado.janelaPreco && estado.janelaPreco.indices) || []).slice(-1)[0] ?? N - 1;
+  const porLanc = new Map();
+  for (const it of g.itens) if (!porLanc.has(it.unidade)) porLanc.set(it.unidade, Math.max(0, ult - it.L + 1));
+  return [...porLanc].map(([nome, k]) => ({ nome, k })).sort((a, b) => a.k - b.k || a.nome.localeCompare(b.nome, 'pt-BR'));
+}
+function textoMesVidaLmapa(lista) {
+  if (!lista.length) return '';
+  const a = lista[0].k, b = lista[lista.length - 1].k;
+  return a === b ? `${a}º mês` : `do ${a}º ao ${b}º mês`;
+}
+// passar o mouse numa bolha destaca o item na Legenda e mostra em que mês de vida está o lançamento
+function marcarLegendaLmapa(nome) {
+  const el = $('legenda-lmapa');
+  el.querySelectorAll('.leg-item').forEach((item) => {
+    const g = el._grupos && el._grupos[Number(item.dataset.i)];
+    const ativo = !!g && !!g.itens && g.g === nome;
+    item.classList.toggle('em-foco', ativo);
+    const vida = item.querySelector('.leg-vida');
+    if (vida) vida.remove();
+    if (!ativo) return;
+    item.insertAdjacentHTML('beforeend', `<span class="leg-vida">${textoMesVidaLmapa(mesesVidaLmapa(g))}</span>`);
+    item.scrollIntoView({ block: 'nearest' });
+  });
 }
 
 function desenharLegendaLmapa(grupos) {
