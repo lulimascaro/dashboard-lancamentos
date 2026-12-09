@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Dashboard de Lançamentos</title>
   <!-- Ao publicar uma nova versão, atualize o número "?v=" nas duas linhas abaixo -->
-  <link rel="stylesheet" href="style.css?v=20261209-2">
+  <link rel="stylesheet" href="style.css?v=20261209-3">
   <script src="https://cdnjs.cloudflare.com/ajax/libs/echarts/5.5.0/echarts.min.js"></script>
-  <script type="module" src="app.js?v=20261209-2"></script>
+  <script type="module" src="app.js?v=20261209-3"></script>
 </head>
 <body>
 
@@ -327,8 +327,8 @@
     <!-- Lançamentos Mercado -->
     <main id="pagina-lanc" class="pagina" hidden>
       <div class="barra-seletores barra-lanc">
-        <div class="seletor"><span>Gráfico</span><div class="dropdown" id="dd-grafico-lanc"></div></div>
-        <div class="seletor"><span>Tabela</span><div class="dropdown" id="dd-tabela-lanc"></div></div>
+        <div class="seletor so-curvas"><span>Gráfico</span><div class="dropdown" id="dd-grafico-lanc"></div></div>
+        <div class="seletor so-curvas"><span>Tabela</span><div class="dropdown" id="dd-tabela-lanc"></div></div>
         <label>Considerar data de
           <select id="lanc-data">
             <option value="regra" selected>Regra: zerado nos 12 primeiros meses e vendendo hoje</option>
@@ -345,7 +345,7 @@
         <span class="lanc-faixa">Lançados desde
           <select id="lanc-ini"></select> até <select id="lanc-fim"></select>
         </span>
-        <label>Eixo do tempo
+        <label class="so-curvas">Eixo do tempo
           <select id="lanc-eixo">
             <option value="alinhado">Mesmo ponto de partida</option>
             <option value="calendario">Calendário</option>
@@ -358,13 +358,13 @@
             <option value="36">36 meses</option>
           </select>
         </label>
-        <label>Acumulado
+        <label class="so-curvas">Acumulado
           <select id="lanc-acum">
             <option value="mensal">Mensal</option>
             <option value="acum">Acumulado</option>
           </select>
         </label>
-        <label>Tipo de gráfico
+        <label class="so-curvas">Tipo de gráfico
           <select id="lanc-tipo">
             <option value="linhas">Linhas</option>
             <option value="empilhado">Barras empilhadas</option>
@@ -374,13 +374,28 @@
             <option value="waterfall">Waterfall</option>
           </select>
         </label>
-        <label class="caixa-clara"><input type="checkbox" id="lanc-media"> Mostrar média dos lançamentos</label>
+        <label class="caixa-clara so-curvas"><input type="checkbox" id="lanc-media"> Mostrar média dos lançamentos</label>
+      </div>
+      <div class="barra-seletores barra-radar">
+        <label>Visão
+          <select id="lanc-visao">
+            <option value="curvas" selected>Curvas</option>
+            <option value="radar">Radar de lançamentos</option>
+          </select>
+        </label>
+        <div class="seletor"><span>Faixa prevista</span><div class="dropdown" id="rf-prev-lanc"></div></div>
+        <div class="seletor"><span>Faixa real</span><div class="dropdown" id="rf-real-lanc"></div></div>
+        <span class="lanc-faixa">Mês de vida <select id="rf-de-lanc"></select> a <select id="rf-ate-lanc"></select></span>
+        <div class="seletor"><span>Tipo</span><div class="dropdown" id="rf-tipo-lanc"></div></div>
+        <label class="caixa-clara so-radar" hidden><input type="checkbox" id="radar-log" checked> Escala logarítmica</label>
+        <button type="button" class="botao-pequeno" id="rf-limpar-lanc" hidden>✕ Limpar filtros do Radar</button>
+        <span class="radar-n" id="rf-n-lanc"></span>
       </div>
 
       <div class="layout-analise">
         <aside class="coluna-kpis">
           <div id="kpis-lanc"></div>
-          <div class="exibicao">
+          <div class="exibicao so-curvas">
             <div class="exibicao-titulo">Exibição</div>
             <label>Top N <input type="number" id="lanc-topn" min="1" step="1" placeholder="tudo"></label>
             <label class="caixa"><input type="checkbox" id="lanc-outros"> Agrupar o restante como Outros</label>
@@ -388,7 +403,7 @@
           </div>
         </aside>
         <div class="area-principal">
-          <div class="graficos">
+          <div class="graficos so-curvas">
             <div class="card-grafico">
               <h3 class="cab-rcd">RCD</h3>
               <div class="grafico" id="grafico-lanc-rcd"></div>
@@ -402,8 +417,8 @@
               <div id="legenda-lanc"></div>
             </div>
           </div>
-          <div id="nota-grafico-lanc"></div>
-          <div class="card-tabela">
+          <div id="nota-grafico-lanc" class="so-curvas"></div>
+          <div class="card-tabela so-curvas">
             <div class="barra-tabela">
               <button class="botao-pequeno" id="btn-expandir-lanc">+ Expandir tudo</button>
               <button class="botao-pequeno" id="btn-recolher-lanc">− Recolher tudo</button>
@@ -414,6 +429,39 @@
               <table id="tabela-lanc"></table>
             </div>
             <div id="nota-tabela-lanc"></div>
+          </div>
+          <!-- Radar de lançamentos (Visão "Radar") -->
+          <div id="radar-lanc" class="radar" hidden>
+            <div id="radar-aviso" class="radar-aviso"></div>
+            <div class="radar-topo">
+              <div class="card-grafico">
+                <h3 class="cab-rcd">RCD acumulado desde o lançamento — corredores das faixas (P25 a P75), referências e lançamentos</h3>
+                <div class="grafico grafico-radar" id="grafico-radar"></div>
+              </div>
+              <div class="card-legenda radar-card-mudou">
+                <h3>Mudou de faixa</h3>
+                <div id="radar-mudou"></div>
+              </div>
+            </div>
+            <div id="nota-radar" class="nota-radar"></div>
+            <div class="card-tabela">
+              <div class="tabela-rolagem">
+                <table id="tabela-radar" class="tabela-radar"></table>
+              </div>
+              <div id="nota-tabela-radar" class="nota-radar"></div>
+            </div>
+            <details class="radar-bloco">
+              <summary>Confiabilidade da previsão <small id="radar-conf-n"></small></summary>
+              <div class="tabela-rolagem"><table id="tabela-conf-radar" class="tabela-radar"></table></div>
+              <div class="nota-radar">Para cada lançamento do histórico, a faixa é prevista em cada mês com os multiplicadores
+                calculados sem ele (leave-one-out) e comparada com a faixa real do Ano 1. Em M12 a previsão já é o Ano 1 real.</div>
+            </details>
+            <details class="radar-bloco">
+              <summary>Benchmarks das faixas</summary>
+              <div class="tabela-rolagem"><table id="tabela-bench-radar" class="tabela-radar"></table></div>
+              <div class="nota-radar">Corredor = P25 a P75 do RCD acumulado dos lançamentos do histórico que fecharam o Ano 1 na faixa
+                (entre parênteses, quantos têm dados naquele mês). Referência = o lançamento com o Ano 1 mais próximo da mediana da faixa.</div>
+            </details>
           </div>
         </div>
       </div>
@@ -466,6 +514,15 @@
         <label class="caixa-clara lmapa-so-bolhas"><input type="checkbox" id="lmapa-log"> Escala logarítmica</label>
         <label class="caixa-clara lmapa-so-bolhas"><input type="checkbox" id="lmapa-ref" checked> Linha de RCD/UND médio</label>
         <button type="button" class="botao-pequeno" id="btn-zoom-lmapa" hidden title="Volta os eixos para a faixa inteira">↺ Limpar zoom dos eixos</button>
+      </div>
+      <div class="barra-seletores barra-radar">
+        <span class="radar-rotulo">Radar</span>
+        <div class="seletor"><span>Faixa prevista</span><div class="dropdown" id="rf-prev-lmapa"></div></div>
+        <div class="seletor"><span>Faixa real</span><div class="dropdown" id="rf-real-lmapa"></div></div>
+        <span class="lanc-faixa">Mês de vida <select id="rf-de-lmapa"></select> a <select id="rf-ate-lmapa"></select></span>
+        <div class="seletor"><span>Tipo</span><div class="dropdown" id="rf-tipo-lmapa"></div></div>
+        <button type="button" class="botao-pequeno" id="rf-limpar-lmapa" hidden>✕ Limpar filtros do Radar</button>
+        <span class="radar-n" id="rf-n-lmapa"></span>
       </div>
 
       <div class="layout-analise">

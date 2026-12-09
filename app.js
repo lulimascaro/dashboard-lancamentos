@@ -563,6 +563,7 @@ function aoMudarFiltro() {
 let versaoAtualizacao = 0;
 async function atualizarTudo() {
   const versao = ++versaoAtualizacao;
+  estado.radarCache.clear(); // filtros ou taxonomia mudaram: o histórico do Radar é refeito
   // Cascata: as opções de cada filtro consideram os filtros dos OUTROS
   const novas = {};
   for (const d of estado.dims) {
@@ -2054,6 +2055,7 @@ async function aplicarInfoprice() {
   }
   // todas as páginas recalculam com o RC novo
   estado.analisePendente = estado.portPendente = estado.lancPendente = estado.lmapaPendente = true;
+  estado.radarCache.clear();
   desenharResumoIP();
 }
 
@@ -2642,6 +2644,7 @@ function prepararLanc() {
   L.selecao = new Map();
   L.ocultas = new Set();
   L.ordem = { col: 'ar0', desc: true };
+  estado.radarCache.clear(); // base nova
   const opcoes = estado.meses.map((m, i) => `<option value="${i}">${m}</option>`).join('');
   $('lanc-ini').innerHTML = opcoes;
   $('lanc-fim').innerHTML = opcoes;
@@ -2682,7 +2685,10 @@ function exprMesLancSku(modo) {
   const colunas = `(${ini12}) AS u_ini12, COALESCE(und_m${ult}, 0) AS u_ult`;
   const regra = modo === 'regra';
   return {
-    lancSku, colunas, regra, ultimoMes: estado.meses[ult],
+    lancSku, colunas, regra, ult, ultimoMes: estado.meses[ult],
+    vendaBase: primeiraVenda(false), // 1º mês com unidades > 0 (0 = já vendia no 1º mês da base)
+    // histórico do Radar: a mesma regra, sem exigir demanda no último mês (entram os descontinuados)
+    condHist: regra ? 'SUM(u_ini12) = 0' : 'TRUE',
     // condição da regra, por unidade (produto ou apresentação): agregada (GROUP BY) ou janela (OVER)
     cond: (soma) => (regra ? `(SUM(u_ini12) ${soma} = 0 AND SUM(u_ult) ${soma} > 0)` : 'TRUE'),
   };
@@ -2709,14 +2715,14 @@ async function buscarLancamentos({ modo, marca, ini, fim, aoCorrigirFim }) {
     consultar(`WITH b AS (
         SELECT *, ${crit.lancSku} AS l_sku, ${unidade} AS unidade, ${crit.colunas} FROM fato ${where}
       ), u AS (SELECT *, min(l_sku) OVER w AS l_lanc, ${crit.cond('OVER w')} AS e_lanc FROM b WINDOW w AS (PARTITION BY unidade))
-      SELECT unidade, l_lanc, sku, COALESCE(rcd_MAT0, 0) AS mat0, COALESCE(und_MAT0, 0) AS umat0,
+      SELECT unidade, l_lanc, sku, d_produto AS m_marca, COALESCE(rcd_MAT0, 0) AS mat0, COALESCE(und_MAT0, 0) AS umat0,
         ${dims.join(', ')}, ${valores.join(', ')}
       FROM u WHERE l_lanc BETWEEN ${ini} AND ${fim} AND e_lanc`),
     consultar(`SELECT SUM(rcd_MAT0) AS rmat, ${mercado.join(', ')} FROM fato ${where}`),
   ]);
   const chaves = estado.dims.map((d) => d.key);
   const itens = linhas.map((l) => {
-    const it = { unidade: l.unidade, L: l.l_lanc, sku: l.sku, mat0: l.mat0, umat0: l.umat0, d: {}, r: [], u: [], p: [], c: [] };
+    const it = { unidade: l.unidade, L: l.l_lanc, sku: l.sku, marca: l.m_marca, mat0: l.mat0, umat0: l.umat0, d: {}, r: [], u: [], p: [], c: [] };
     for (const k of chaves) it.d[k] = l['k_' + k];
     for (let t = 0; t < N; t++) {
       it.r.push(l['rcd_' + t] || 0); it.u.push(l['und_' + t] || 0);
@@ -2745,8 +2751,10 @@ async function atualizarLanc() {
     ini: Number($('lanc-ini').value) || 0, fim: Number($('lanc-fim').value),
     aoCorrigirFim: (f) => { $('lanc-fim').value = String(f); },
   });
+  await aplicarRadar(L.dados, $('lanc-data').value, $('lanc-nivel').value === 'marca', visaoRadar());
   calcularLanc();
   desenharLancTudo();
+  mostrarResumoRadar();
 }
 
 // Eixo e métricas no horizonte (sem consultar a base de novo)
@@ -2809,6 +2817,7 @@ function desenharLancTudo() {
   atualizarKpisLanc();
   desenharGraficosLanc();
   montarTabelaLanc();
+  if (visaoRadar()) desenharRadar();
 }
 
 // ----- KPIs -----
@@ -4216,6 +4225,560 @@ document.addEventListener('mousedown', (e) => { if (!e.target.closest('#cat-opco
 estado.promessaTax = carregarFonteTaxonomia();
 
 // =====================================================================
+// Radar de lançamentos: em que faixa de faturamento cada lançamento vai
+// fechar o Ano 1 (tudo em RCD). Fica na Lançamentos Mercado (Visão "Radar");
+// os filtros do Radar valem também na Lançamentos Mapa.
+//  - M1 = mês de lançamento da página ("Considerar data de" e Nível);
+//    Ano 1 = RCD de M1 a M12; Ano 2 = M13 a M24.
+//  - Histórico: todos os lançamentos com M1 dentro da base e ao menos 12 meses
+//    de dados, INCLUSIVE os descontinuados depois (na regra padrão: zerado nos
+//    12 primeiros meses da base, sem exigir venda no último mês). Respeita os
+//    filtros da página Filtros; ignora o período "Lançados desde … até".
+//  - Multiplicador no mês k (1 a 11) = Ano 1 ÷ RCD acumulado de M1 a Mk, em cada
+//    lançamento do histórico; previsão = acumulado até Mk × P50 (P25 a P75 = intervalo).
+//    No nível Apresentação, separado por Tipo quando o Tipo tem ≥ MIN_TIPO_RADAR lançamentos.
+//  - A partir de M12 vale o Ano 1 real.
+// =====================================================================
+// Faixas do Ano 1 (RCD), da menor para a maior: nome, limite superior (exclusivo) e cor.
+// Para mudar limites, nomes ou cores, mude SÓ esta lista.
+const FAIXAS_RADAR = [
+  { nome: 'Lançamento comum', ate: 2e6, cor: '#D5DFEA' },
+  { nome: 'Bom', ate: 5e6, cor: '#A8C5E2' },
+  { nome: 'Forte', ate: 10e6, cor: '#6E9FD1' },
+  { nome: 'Excelente', ate: 15e6, cor: '#3A6FAE' },
+  { nome: 'Super lançamento', ate: Infinity, cor: '#183F70' },
+];
+const TIPOS_RADAR = ['Marca nova', 'Extensão de linha'];
+const MIN_TIPO_RADAR = 20; // lançamentos no histórico para usar os multiplicadores do próprio Tipo
+const MESES_RADAR = 24; // M1 a M24 nos benchmarks, no gráfico e no filtro "Mês de vida"
+const ABERTA_RADAR = 'Ainda não fechou'; // opção do filtro "Faixa real" (lançamentos antes de M12)
+const COR_LANC_RADAR = '#E07B53';
+
+const faixaRadar = (v) => (valido(v) ? FAIXAS_RADAR.findIndex((f) => v < f.ate) : -1);
+const fmtMi = new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 1 });
+function limitesFaixaRadar(i) {
+  const ate = FAIXAS_RADAR[i].ate;
+  const de = i ? FAIXAS_RADAR[i - 1].ate : 0;
+  const mi = (v) => `R$ ${fmtMi.format(v / 1e6)} Mi`;
+  if (!de) return `abaixo de ${mi(ate)}`;
+  if (ate === Infinity) return `${mi(de)} ou mais`;
+  return `${mi(de)} a ${fmtMi.format(ate / 1e6)} Mi`;
+}
+function chipFaixaRadar(i) {
+  if (!(i >= 0)) return '-';
+  const f = FAIXAS_RADAR[i];
+  return `<span class="chip-faixa${i >= 3 ? ' escuro' : ''}" style="background:${f.cor}" title="${limitesFaixaRadar(i)}">${escaparHtml(f.nome)}</span>`;
+}
+
+// Percentil com interpolação linear (igual ao PERCENTIL.INC do Excel) de uma lista ordenada.
+// "pular" = posição de um valor a deixar de fora (leave-one-out), sem copiar a lista.
+function percentilOrdenado(s, p, pular = -1) {
+  const n = s.length - (pular >= 0 ? 1 : 0);
+  if (n <= 0) return null;
+  const v = (j) => s[pular >= 0 && j >= pular ? j + 1 : j];
+  const pos = p * (n - 1);
+  const i = Math.floor(pos);
+  const f = pos - i;
+  return f ? v(i) + (v(i + 1) - v(i)) * f : v(i);
+}
+// primeira posição de v numa lista ordenada (-1 se não estiver)
+function posicaoOrdenada(s, v) {
+  let a = 0, b = s.length;
+  while (a < b) { const m = (a + b) >> 1; if (s[m] < v) a = m + 1; else b = m; }
+  return s[a] === v ? a : -1;
+}
+
+estado.radarFiltros = { prev: new Set(), real: new Set(), tipo: new Set(), de: '', ate: '' };
+estado.radarCache = new Map();
+const filtrosRadarAtivos = () => {
+  const F = estado.radarFiltros;
+  return F.prev.size > 0 || F.real.size > 0 || F.tipo.size > 0 || F.de !== '' || F.ate !== '';
+};
+const visaoRadar = () => $('lanc-visao').value === 'radar';
+
+// ----- histórico e modelo (multiplicadores, backtest e benchmarks) -----
+async function historicoRadar(modo, marca) {
+  const where = clausulaWhere(null);
+  const chave = JSON.stringify([modo, marca, where]);
+  if (estado.radarCache.has(chave)) return estado.radarCache.get(chave);
+  const crit = exprMesLancSku(modo);
+  const ult = crit.ult;
+  const unidade = marca ? 'd_produto' : 'd_apres';
+  const somas = estado.meses.map((_, t) => `SUM(COALESCE(rcd_m${t}, 0)) AS r_${t}`).join(', ');
+  // 1º mês com venda de cada marca, na base inteira (sem os filtros): define o Tipo
+  const [linhas, marcas] = await Promise.all([
+    consultar(`WITH b AS (SELECT *, ${crit.lancSku} AS l_sku, ${unidade} AS unidade, ${crit.colunas} FROM fato ${where})
+      SELECT unidade, min(l_sku) AS l, ${somas} FROM b
+      GROUP BY unidade HAVING ${crit.condHist} AND min(l_sku) >= 0 AND min(l_sku) + 11 <= ${ult}`),
+    consultar(`SELECT d_produto AS marca, min(${crit.vendaBase}) AS f FROM fato GROUP BY 1`),
+  ]);
+  const primeira = new Map(marcas.map((m) => [m.marca, m.f]));
+  const marcaDe = marca ? null : new Map((await consultar(`SELECT d_apres AS u, min(f) AS f FROM (
+      SELECT DISTINCT d_apres, d_produto FROM fato ${where}) x
+      JOIN (SELECT d_produto, min(${crit.vendaBase}) AS f FROM fato GROUP BY 1) m USING (d_produto) GROUP BY 1`))
+    .map((r) => [r.u, r.f]));
+  const hist = linhas.map((l) => {
+    const L = l.l;
+    const ac = [];
+    let s = 0;
+    for (let k = 0; k < Math.min(MESES_RADAR, ult - L + 1); k++) { s += l['r_' + (L + k)] || 0; ac.push(s); }
+    const f = marca ? null : marcaDe.get(l.unidade);
+    return { nome: l.unidade, L, ac, ano1: ac[11], faixa: faixaRadar(ac[11]), tipo: marca ? null : valido(f) && f < L ? 1 : 0 };
+  });
+  const modelo = montarModeloRadar(hist, marca);
+  Object.assign(modelo, { ult, primeira });
+  estado.radarCache.set(chave, modelo);
+  return modelo;
+}
+
+function multiplicadoresRadar(lista) {
+  const ord = [];
+  const p = [];
+  for (let k = 1; k <= 11; k++) {
+    ord[k] = lista.filter((h) => h.ac[k - 1] > 0).map((h) => h.ano1 / h.ac[k - 1]).sort((a, b) => a - b);
+    p[k] = [0.25, 0.5, 0.75].map((q) => percentilOrdenado(ord[k], q));
+  }
+  return { n: lista.length, ord, p };
+}
+
+function montarModeloRadar(hist, marca) {
+  const todos = multiplicadoresRadar(hist);
+  const porTipo = marca ? null : [0, 1].map((t) => multiplicadoresRadar(hist.filter((h) => h.tipo === t)));
+  // multiplicadores usados para um lançamento de cada Tipo: os do próprio Tipo, se tiver lançamentos suficientes
+  const grupo = (tipo) => (porTipo && tipo !== null && porTipo[tipo].n >= MIN_TIPO_RADAR ? porTipo[tipo] : todos);
+  return { hist, marca, todos, porTipo, grupo, bench: benchmarksRadar(hist), backtest: backtestRadar(hist, todos, porTipo) };
+}
+
+// Backtest leave-one-out: cada lançamento do histórico é previsto em k = 2 a 12 com os
+// multiplicadores calculados SEM ele (o valor dele sai da lista ordenada antes do percentil).
+function backtestRadar(hist, todos, porTipo) {
+  const meses = [];
+  for (let k = 2; k <= 12; k++) {
+    const pares = [];
+    for (const h of hist) {
+      let prev;
+      if (k === 12) prev = h.ano1; // em M12 o Ano 1 já é real
+      else {
+        const proprio = porTipo && h.tipo !== null ? porTipo[h.tipo] : null;
+        const g = proprio && proprio.n - 1 >= MIN_TIPO_RADAR ? proprio : todos;
+        const ac = h.ac[k - 1];
+        const s = g.ord[k];
+        const pular = ac > 0 ? posicaoOrdenada(s, h.ano1 / ac) : -1;
+        const m = percentilOrdenado(s, 0.5, pular);
+        if (m === null) continue;
+        prev = ac * m;
+      }
+      pares.push({ nome: h.nome, prev: faixaRadar(prev), real: h.faixa });
+    }
+    const n = pares.length;
+    const porFaixa = FAIXAS_RADAR.map((_, i) => {
+      const previstos = pares.filter((x) => x.prev === i);
+      return { n: previstos.length, acerto: divisao(previstos.filter((x) => x.real === i).length, previstos.length) };
+    });
+    meses.push({
+      k, n, pares, porFaixa,
+      exata: divisao(pares.filter((x) => x.prev === x.real).length, n),
+      umaFaixa: divisao(pares.filter((x) => Math.abs(x.prev - x.real) <= 1).length, n),
+    });
+  }
+  return meses;
+}
+
+// Corredor P25–P75 do RCD acumulado (M1 a M24) dos lançamentos que fecharam o Ano 1 em cada faixa,
+// e a referência da faixa: o lançamento com o Ano 1 mais próximo da mediana da faixa.
+function benchmarksRadar(hist) {
+  return FAIXAS_RADAR.map((_, i) => {
+    const membros = hist.filter((h) => h.faixa === i);
+    const mediana = percentilOrdenado(membros.map((h) => h.ano1).sort((a, b) => a - b), 0.5);
+    let ref = null;
+    for (const h of membros) {
+      const d = Math.abs(h.ano1 - mediana);
+      const dr = ref ? Math.abs(ref.ano1 - mediana) : Infinity;
+      if (d < dr || (d === dr && (h.ac.length > ref.ac.length || (h.ac.length === ref.ac.length && h.nome < ref.nome)))) ref = h;
+    }
+    const corredor = Array.from({ length: MESES_RADAR }, (_, m) => {
+      const v = membros.map((h) => h.ac[m]).filter(valido).sort((a, b) => a - b);
+      return { n: v.length, p25: percentilOrdenado(v, 0.25), p50: percentilOrdenado(v, 0.5), p75: percentilOrdenado(v, 0.75) };
+    });
+    return { i, n: membros.length, mediana, ref, corredor };
+  });
+}
+
+// ----- lançamentos monitorados (a lista da página) -----
+function classificarRadar(itens, N, modelo, marca) {
+  const { ult, bench } = modelo;
+  const unidades = new Map();
+  for (const it of itens) {
+    let u = unidades.get(it.unidade);
+    if (!u) unidades.set(it.unidade, (u = { nome: it.unidade, L: it.L, r: new Array(N).fill(0), f: null }));
+    for (let t = Math.max(0, it.L); t < N; t++) u.r[t] += it.r[t];
+    const f = modelo.primeira.get(it.marca);
+    if (valido(f) && (u.f === null || f < u.f)) u.f = f;
+  }
+  const porUnidade = new Map();
+  for (const u of unidades.values()) {
+    const k = Math.max(0, ult - u.L + 1); // mês de vida atual (M1 = mês de lançamento)
+    const acum = (m) => { let s = 0; for (let t = u.L; t < u.L + m && t <= ult; t++) s += u.r[t]; return s; };
+    const tipo = marca ? null : u.f !== null && u.f < u.L ? 1 : 0;
+    const g = modelo.grupo(tipo);
+    const prever = (m) => {
+      const mult = g.p[m];
+      if (!mult || mult[1] === null) return null;
+      const a = acum(m);
+      return { p25: a * mult[0], p50: a * mult[1], p75: a * mult[2] };
+    };
+    const curva = []; // RCD acumulado de M1 a Mm (m até o mês de vida, no máximo M24), para o gráfico
+    for (let m = 0, s = 0; m < Math.min(k, MESES_RADAR); m++) { s += u.r[u.L + m]; curva.push(s); }
+    const info = { nome: u.nome, L: u.L, k, curva, acum: acum(k), tipo, grupoProprio: g !== modelo.todos, prev: null, faixaPrev: -1, faixaReal: -1, faixaAnt: -1 };
+    if (k >= 12) {
+      info.ano1 = acum(12);
+      info.faixaReal = info.faixaPrev = faixaRadar(info.ano1);
+      info.prev = { p25: info.ano1, p50: info.ano1, p75: info.ano1, real: true };
+    } else if (k >= 1) {
+      info.prev = prever(k);
+      if (info.prev) info.faixaPrev = faixaRadar(info.prev.p50);
+    }
+    if (k >= 2 && k <= 12) { // faixa prevista no mês anterior (para "Mudou de faixa")
+      const antes = prever(k - 1);
+      if (antes) info.faixaAnt = faixaRadar(antes.p50);
+    }
+    info.mudou = info.faixaAnt >= 0 && info.faixaPrev >= 0 ? Math.sign(info.faixaPrev - info.faixaAnt) : 0;
+    // índice de ritmo: acumulado ÷ acumulado da referência da faixa prevista no mesmo mês
+    const refAc = (b, m) => (b && b.ref && m >= 1 && m <= b.ref.ac.length ? b.ref.ac[m - 1] : null);
+    if (info.faixaPrev >= 0) {
+      info.ref = bench[info.faixaPrev].ref;
+      info.ritmo = divisao(info.acum, refAc(bench[info.faixaPrev], k));
+    }
+    // referência mais próxima: a curva de referência mais perto do acumulado no mesmo mês
+    let melhor = null;
+    for (const b of bench) {
+      const v = refAc(b, k);
+      if (!(v > 0) || !(info.acum > 0)) continue;
+      const d = Math.abs(Math.log(info.acum / v));
+      if (!melhor || d < melhor.d) melhor = { d, b };
+    }
+    info.proxima = melhor ? melhor.b : null;
+    // M13 a M24: ritmo do Ano 2 contra o corredor da faixa real
+    if (k >= 13 && k <= MESES_RADAR && info.faixaReal >= 0) {
+      info.ano2 = info.acum - info.ano1;
+      const c = bench[info.faixaReal].corredor[k - 1];
+      if (c && c.n) info.ano2Status = info.acum < c.p25 ? 'abaixo' : info.acum > c.p75 ? 'acima' : 'dentro';
+    }
+    porUnidade.set(u.nome, info);
+  }
+  return { modelo, porUnidade };
+}
+
+function passaRadar(info, marca) {
+  const F = estado.radarFiltros;
+  if (!info) return false;
+  if (F.prev.size && !(info.faixaPrev >= 0 && F.prev.has(FAIXAS_RADAR[info.faixaPrev].nome))) return false;
+  if (F.real.size && !F.real.has(info.faixaReal >= 0 ? FAIXAS_RADAR[info.faixaReal].nome : ABERTA_RADAR)) return false;
+  if (F.de !== '' && info.k < Number(F.de)) return false;
+  if (F.ate !== '' && info.k > Number(F.ate)) return false;
+  if (F.tipo.size && !marca && !F.tipo.has(TIPOS_RADAR[info.tipo])) return false; // Tipo só no nível Apresentação
+  return true;
+}
+
+// Aplica os filtros do Radar à lista de lançamentos de uma página (dados.todos = lista sem eles).
+// Com os filtros vazios (e sem a Visão Radar), não calcula nada: a página fica como antes.
+async function aplicarRadar(dados, modo, marca, sempre) {
+  if (!dados) return;
+  if (!dados.todos) dados.todos = dados.itens;
+  const ativos = filtrosRadarAtivos();
+  if (!ativos && !sempre) { dados.itens = dados.todos; return; }
+  if (!dados.radar) {
+    const modelo = await historicoRadar(modo, marca);
+    dados.radar = classificarRadar(dados.todos, dados.N, modelo, marca);
+  }
+  dados.itens = ativos ? dados.todos.filter((it) => passaRadar(dados.radar.porUnidade.get(it.unidade), marca)) : dados.todos;
+}
+
+function textoHistoricoRadar(modelo) {
+  const n = modelo.hist.length;
+  let t = `Histórico: ${inteiro(n)} lançamento${n === 1 ? '' : 's'} com M1 na base e 12 meses de dados (inclusive descontinuados), com os filtros da página Filtros`;
+  if (modelo.porTipo) t += ` — ${TIPOS_RADAR.map((x, i) => `${x}: ${inteiro(modelo.porTipo[i].n)}`).join(', ')}`;
+  return t + '.';
+}
+function avisosRadar(modelo) {
+  const a = [];
+  if (!modelo.hist.length) a.push('Sem lançamentos no histórico com estes filtros: não há previsão, backtest nem benchmarks.');
+  if (modelo.porTipo) {
+    const poucos = TIPOS_RADAR.filter((_, i) => modelo.porTipo[i].n < MIN_TIPO_RADAR);
+    if (poucos.length) a.push(`${poucos.join(' e ')}: menos de ${MIN_TIPO_RADAR} lançamentos no histórico; ${poucos.length > 1 ? 'usam' : 'usa'} os multiplicadores de todos os lançamentos juntos.`);
+  } else a.push('Nível Produto/Marca: multiplicadores com todos os lançamentos juntos (o Tipo vale no nível Apresentação).');
+  return a;
+}
+
+// ----- filtros do Radar (iguais nas duas páginas; o estado é um só) -----
+const SELETORES_RADAR = {};
+function montarFiltrosRadar() {
+  const meses = `<option value="">-</option>` + Array.from({ length: MESES_RADAR }, (_, i) => `<option value="${i + 1}">M${i + 1}</option>`).join('');
+  for (const p of ['lanc', 'lmapa']) {
+    const s = {
+      prev: criarSeletorPreco(`rf-prev-${p}`, { vazio: 'Todas', aoMudar: () => lerFiltrosRadar(p) }),
+      real: criarSeletorPreco(`rf-real-${p}`, { vazio: 'Todas', aoMudar: () => lerFiltrosRadar(p) }),
+      tipo: criarSeletorPreco(`rf-tipo-${p}`, { vazio: 'Todos', aoMudar: () => lerFiltrosRadar(p) }),
+    };
+    s.prev.opcoes = FAIXAS_RADAR.map((f) => f.nome);
+    s.real.opcoes = [...FAIXAS_RADAR.map((f) => f.nome), ABERTA_RADAR];
+    s.tipo.opcoes = [...TIPOS_RADAR];
+    Object.values(s).forEach((x) => x.desenhar());
+    $(`rf-de-${p}`).innerHTML = meses;
+    $(`rf-ate-${p}`).innerHTML = meses;
+    $(`rf-de-${p}`).addEventListener('change', () => lerFiltrosRadar(p));
+    $(`rf-ate-${p}`).addEventListener('change', () => lerFiltrosRadar(p));
+    $(`rf-limpar-${p}`).addEventListener('click', () => {
+      estado.radarFiltros = { prev: new Set(), real: new Set(), tipo: new Set(), de: '', ate: '' };
+      mostrarFiltrosRadar();
+      aoMudarFiltrosRadar();
+    });
+    SELETORES_RADAR[p] = s;
+  }
+}
+function mostrarFiltrosRadar() {
+  const F = estado.radarFiltros;
+  for (const p of ['lanc', 'lmapa']) {
+    const s = SELETORES_RADAR[p];
+    for (const c of ['prev', 'real', 'tipo']) { s[c].valores = new Set(F[c]); s[c].desenhar(); }
+    $(`rf-de-${p}`).value = F.de;
+    $(`rf-ate-${p}`).value = F.ate;
+    $(`rf-limpar-${p}`).hidden = !filtrosRadarAtivos();
+  }
+}
+function lerFiltrosRadar(p) {
+  const s = SELETORES_RADAR[p];
+  let de = $(`rf-de-${p}`).value;
+  let ate = $(`rf-ate-${p}`).value;
+  if (de !== '' && ate !== '' && Number(de) > Number(ate)) [de, ate] = [ate, de];
+  estado.radarFiltros = { prev: new Set(s.prev.valores), real: new Set(s.real.valores), tipo: new Set(s.tipo.valores), de, ate };
+  mostrarFiltrosRadar();
+  aoMudarFiltrosRadar();
+}
+async function aoMudarFiltrosRadar() {
+  const L = estado.lanc;
+  const M = estado.lmapa;
+  if (estado.pagina === 'lanc' && L.dados && !estado.lancPendente) {
+    await aplicarRadar(L.dados, $('lanc-data').value, $('lanc-nivel').value === 'marca', visaoRadar());
+    L.selecao.clear();
+    calcularLanc();
+    desenharLancTudo();
+  } else estado.lancPendente = true;
+  if (estado.pagina === 'lmapa' && M.dados && !estado.lmapaPendente) {
+    await aplicarRadar(M.dados, $('lmapa-data').value, $('lmapa-nivel').value === 'marca', false);
+    limparFiltrosTabelaLmapa();
+    M.zoom = null;
+    calcularLmapa();
+  } else estado.lmapaPendente = true;
+  mostrarResumoRadar();
+}
+// n do histórico ao lado dos filtros do Radar
+function mostrarResumoRadar() {
+  for (const [p, dados] of [['lanc', estado.lanc.dados], ['lmapa', estado.lmapa.dados]]) {
+    const r = dados && dados.radar;
+    const el = $(`rf-n-${p}`);
+    el.textContent = r && (filtrosRadarAtivos() || (p === 'lanc' && visaoRadar()))
+      ? `Histórico do Radar: ${inteiro(r.modelo.hist.length)} lançamentos` : '';
+    el.title = r ? textoHistoricoRadar(r.modelo) : '';
+  }
+}
+
+// ----- Visão Radar (Lançamentos Mercado) -----
+async function trocarVisaoLanc() {
+  const radar = visaoRadar();
+  document.querySelectorAll('#pagina-lanc .so-curvas').forEach((e) => { e.hidden = radar; });
+  document.querySelectorAll('#pagina-lanc .so-radar').forEach((e) => { e.hidden = !radar; });
+  $('radar-lanc').hidden = !radar;
+  const L = estado.lanc;
+  if (radar && L.dados && !L.dados.radar) {
+    await aplicarRadar(L.dados, $('lanc-data').value, $('lanc-nivel').value === 'marca', true);
+  }
+  Object.values(estado.graficos).forEach((g) => g.resize());
+  desenharLancTudo();
+  mostrarResumoRadar();
+}
+
+function desenharRadar() {
+  const L = estado.lanc;
+  const R = L.dados && L.dados.radar;
+  if (!R) return;
+  const { modelo } = R;
+  const vistos = new Set();
+  const lista = [];
+  for (const it of itensSelecionadosLanc()) {
+    if (vistos.has(it.unidade)) continue;
+    vistos.add(it.unidade);
+    const info = R.porUnidade.get(it.unidade);
+    if (info) lista.push(info);
+  }
+  $('radar-aviso').innerHTML = [textoHistoricoRadar(modelo), ...avisosRadar(modelo)]
+    .map((t, i) => `<div${i ? ' class="radar-alerta"' : ''}>${escaparHtml(t)}</div>`).join('');
+  desenharGraficoRadar(lista, modelo);
+  desenharTabelaRadar(lista);
+  desenharMudouRadar(lista);
+  desenharConfiabilidadeRadar(modelo);
+  desenharBenchmarksRadar(modelo);
+}
+
+function desenharGraficoRadar(lista, modelo) {
+  const id = 'grafico-radar';
+  if (!estado.graficos[id]) estado.graficos[id] = echarts.init($(id));
+  const g = estado.graficos[id];
+  const log = $('radar-log').checked;
+  const positivo = (v) => (log && !(v > 0) ? null : v); // escala log não mostra zero
+  const eixo = Array.from({ length: MESES_RADAR }, (_, k) => `M${k + 1}`);
+  const series = [];
+  const legenda = [];
+  modelo.bench.forEach((b, i) => {
+    if (!b.n) return;
+    const f = FAIXAS_RADAR[i];
+    legenda.push(f.nome);
+    const base = b.corredor.map((c) => (c.n && c.p25 > 0 ? c.p25 : null));
+    const altura = b.corredor.map((c) => (c.n && c.p25 > 0 ? c.p75 - c.p25 : null));
+    const comum = { type: 'line', name: f.nome, stack: 'faixa' + i, symbol: 'none', silent: true, lineStyle: { width: 0 }, itemStyle: { color: f.cor }, z: 1 };
+    series.push({ ...comum, data: base, radar: { tipo: 'p25', i } });
+    series.push({ ...comum, data: altura, areaStyle: { color: f.cor, opacity: 0.55 }, radar: { tipo: 'p75', i } });
+    if (b.ref) {
+      series.push({
+        type: 'line', name: f.nome, symbol: 'none', z: 2, radar: { tipo: 'ref', i, nome: b.ref.nome },
+        data: eixo.map((_, m) => (m < b.ref.ac.length ? positivo(b.ref.ac[m]) : null)),
+        lineStyle: { type: 'dashed', width: 2, color: i >= 3 ? f.cor : '#7A93B0' }, itemStyle: { color: f.cor },
+      });
+    }
+  });
+  // lançamentos filtrados por cima (os de maior RCD acumulado, para o gráfico continuar legível)
+  const MAX = 40;
+  const visiveis = [...lista].filter((x) => x.k >= 1).sort((a, b) => b.acum - a.acum).slice(0, MAX);
+  for (const x of visiveis) {
+    const dados = Array.from({ length: MESES_RADAR }, (_, m) => (m < x.curva.length ? positivo(x.curva[m]) : null));
+    series.push({
+      type: 'line', name: x.nome, symbol: 'circle', symbolSize: 3, showSymbol: false, z: 3, data: dados,
+      lineStyle: { width: 1.6, color: COR_LANC_RADAR, opacity: 0.85 }, itemStyle: { color: COR_LANC_RADAR },
+      emphasis: { focus: 'series', lineStyle: { width: 3 } }, radar: { tipo: 'lanc' },
+    });
+  }
+  $('nota-radar').textContent = lista.length > visiveis.length
+    ? `O gráfico mostra os ${visiveis.length} lançamentos de maior RCD acumulado (de ${lista.length}); a tabela mostra todos.` : '';
+  g.setOption({
+    animation: false,
+    grid: { left: 64, right: 20, top: 40, bottom: 30 },
+    legend: { data: legenda.map((name) => ({ name, icon: 'roundRect' })), top: 6, textStyle: { fontSize: 11 } },
+    xAxis: { type: 'category', data: eixo, boundaryGap: false },
+    yAxis: { type: log ? 'log' : 'value', axisLabel: { formatter: (v) => abreviar(v) } },
+    tooltip: {
+      trigger: 'axis', confine: true,
+      formatter: (ps) => {
+        if (!ps.length) return '';
+        const m = ps[0].dataIndex;
+        const linhas = [`<b>${ps[0].axisValue}</b> — RCD acumulado`];
+        modelo.bench.forEach((b, i) => {
+          const c = b.corredor[m];
+          if (!c || !c.n) return;
+          const ref = b.ref && m < b.ref.ac.length ? ` · ref. ${escaparHtml(b.ref.nome)}: ${abreviar(b.ref.ac[m])}` : '';
+          linhas.push(`<span style="color:${i ? FAIXAS_RADAR[i].cor : '#7A93B0'}">■</span> ${FAIXAS_RADAR[i].nome}: ${abreviar(c.p25)} a ${abreviar(c.p75)} <small>(n ${c.n})</small>${ref}`);
+        });
+        const lancs = ps.filter((p) => p.seriesIndex >= series.length - visiveis.length && valido(p.value))
+          .sort((a, b) => b.value - a.value);
+        lancs.slice(0, 8).forEach((p) => linhas.push(`<span style="color:${COR_LANC_RADAR}">●</span> ${escaparHtml(p.seriesName)}: ${abreviar(p.value)}`));
+        if (lancs.length > 8) linhas.push(`… e mais ${lancs.length - 8}`);
+        return linhas.join('<br>');
+      },
+    },
+    series,
+  }, true);
+}
+const COLUNAS_RADAR = [
+  { id: 'nome', rot: 'Lançamento', txt: true },
+  { id: 'tipo', rot: 'Tipo', txt: true },
+  { id: 'L', rot: 'M1' },
+  { id: 'k', rot: 'Mês de vida' },
+  { id: 'acum', rot: 'RCD acumulado' },
+  { id: 'p50', rot: 'Ano 1 previsto (P50)' },
+  { id: 'p25', rot: 'Intervalo (P25 a P75)' },
+  { id: 'faixaPrev', rot: 'Faixa prevista' },
+  { id: 'faixaReal', rot: 'Faixa real' },
+  { id: 'proxima', rot: 'Referência mais próxima', txt: true },
+  { id: 'ritmo', rot: 'Índice de ritmo' },
+  { id: 'ano2', rot: 'Ano 2 até agora (vs corredor)' },
+];
+estado.radarOrdem = { col: 'acum', desc: true };
+function valorOrdemRadar(x, col) {
+  if (col === 'p50' || col === 'p25') return x.prev ? x.prev[col] : null;
+  if (col === 'tipo') return x.tipo === null ? '' : TIPOS_RADAR[x.tipo];
+  if (col === 'proxima') return x.proxima ? FAIXAS_RADAR[x.proxima.i].nome : '';
+  return x[col];
+}
+function desenharTabelaRadar(lista) {
+  const { col, desc } = estado.radarOrdem;
+  const c = COLUNAS_RADAR.find((x) => x.id === col);
+  const ordenada = [...lista].sort((a, b) => {
+    const va = valorOrdemRadar(a, col);
+    const vb = valorOrdemRadar(b, col);
+    const r = c && c.txt ? String(va).localeCompare(String(vb), 'pt-BR') : (valido(va) ? va : -Infinity) - (valido(vb) ? vb : -Infinity);
+    return (desc ? -r : r) || a.nome.localeCompare(b.nome, 'pt-BR');
+  });
+  const MAX = 500;
+  const linhas = ordenada.slice(0, MAX).map((x) => {
+    const p = x.prev;
+    const intervalo = p && !p.real ? `${abreviar(p.p25)} a ${abreviar(p.p75)}` : p ? 'real' : '-';
+    const prox = x.proxima ? `${chipFaixaRadar(x.proxima.i)} <small>${escaparHtml(x.proxima.ref.nome)}</small>` : '-';
+    const ano2 = valido(x.ano2) ? `${abreviar(x.ano2)}${x.ano2Status ? ` <small class="ritmo-${x.ano2Status}">${x.ano2Status} do corredor</small>` : ''}` : '-';
+    const ritmo = valido(x.ritmo) ? `<span class="${x.ritmo >= 1 ? 'pos' : 'neg'}" title="${x.ref ? 'Referência: ' + escaparHtml(x.ref.nome) : ''}">${fmt2.format(x.ritmo)}</span>` : '-';
+    const seta = x.mudou > 0 ? ' <span class="pos" title="Subiu de faixa">▲</span>' : x.mudou < 0 ? ' <span class="neg" title="Desceu de faixa">▼</span>' : '';
+    return `<tr><td>${escaparHtml(x.nome)}</td><td>${x.tipo === null ? '-' : TIPOS_RADAR[x.tipo]}</td>
+      <td>${rotuloTempo(x.L)}</td><td>${x.k >= 1 ? 'M' + x.k : '-'}</td><td>${abreviar(x.acum)}</td>
+      <td>${p ? abreviar(p.p50) : '-'}</td><td>${intervalo}</td><td>${chipFaixaRadar(x.faixaPrev)}${seta}</td>
+      <td>${chipFaixaRadar(x.faixaReal)}</td><td>${prox}</td><td>${ritmo}</td><td>${ano2}</td></tr>`;
+  });
+  $('tabela-radar').innerHTML = `<thead><tr>${COLUNAS_RADAR.map((x) =>
+    `<th data-col="${x.id}" class="${x.id === col ? 'ordenada' : ''}">${x.rot}${x.id === col ? (desc ? ' ▼' : ' ▲') : ''}</th>`).join('')}</tr></thead>
+    <tbody>${linhas.join('') || `<tr><td colspan="${COLUNAS_RADAR.length}">Nenhum lançamento com estes filtros.</td></tr>`}</tbody>`;
+  $('nota-tabela-radar').textContent = (ordenada.length > MAX ? `Mostrando ${MAX} de ${ordenada.length} lançamentos. ` : '')
+    + 'Previsão: RCD acumulado até o mês de vida × multiplicador do histórico (P50; intervalo P25 a P75). '
+    + 'A partir de M12, Ano 1 real. Índice de ritmo = acumulado ÷ acumulado da referência da faixa prevista no mesmo mês.';
+}
+
+function desenharMudouRadar(lista) {
+  const mudaram = lista.filter((x) => x.mudou).sort((a, b) => b.acum - a.acum);
+  $('radar-mudou').innerHTML = mudaram.length
+    ? mudaram.map((x) => `<div class="radar-mudou-item"><span class="${x.mudou > 0 ? 'pos' : 'neg'}">${x.mudou > 0 ? '▲' : '▼'}</span>
+        <div><b>${escaparHtml(x.nome)}</b> <small>M${x.k}</small><br>${chipFaixaRadar(x.faixaAnt)} → ${chipFaixaRadar(x.faixaPrev)}</div></div>`).join('')
+    : '<div class="radar-vazio">Nenhum lançamento mudou de faixa prevista em relação ao mês anterior.</div>';
+}
+
+function desenharConfiabilidadeRadar(modelo) {
+  const bt = modelo.backtest;
+  $('radar-conf-n').textContent = `(backtest leave-one-out com ${inteiro(modelo.hist.length)} lançamentos do histórico)`;
+  const cab = `<tr><th rowspan="2">Mês</th><th rowspan="2">n</th><th rowspan="2">Acertou a faixa</th><th rowspan="2">Errou por no máximo 1 faixa</th>
+    <th colspan="${FAIXAS_RADAR.length}">Dos previstos na faixa, % que fecharam nela (n previstos)</th></tr>
+    <tr>${FAIXAS_RADAR.map((f, i) => `<th>${chipFaixaRadar(i)}</th>`).join('')}</tr>`;
+  const corpo = bt.map((m) => `<tr><td>M${m.k}</td><td>${inteiro(m.n)}</td><td>${percentual(m.exata)}</td><td>${percentual(m.umaFaixa)}</td>
+    ${m.porFaixa.map((f) => `<td>${f.n ? `${percentual(f.acerto)} <small>(${f.n})</small>` : '-'}</td>`).join('')}</tr>`).join('');
+  $('tabela-conf-radar').innerHTML = `<thead>${cab}</thead><tbody>${corpo}</tbody>`;
+}
+
+function desenharBenchmarksRadar(modelo) {
+  const meses = [3, 6, 12, 24];
+  const cab = `<tr><th>Faixa</th><th>Ano 1</th><th>n</th><th>Ano 1 mediano</th><th>Referência da faixa</th>
+    ${meses.map((m) => `<th>Corredor M${m}</th>`).join('')}</tr>`;
+  const corpo = modelo.bench.map((b, i) => `<tr><td>${chipFaixaRadar(i)}</td><td>${limitesFaixaRadar(i)}</td><td>${inteiro(b.n)}</td>
+    <td>${b.n ? abreviar(b.mediana) : '-'}</td><td>${b.ref ? `${escaparHtml(b.ref.nome)} <small>(Ano 1 ${abreviar(b.ref.ano1)})</small>` : '-'}</td>
+    ${meses.map((m) => { const c = b.corredor[m - 1]; return `<td>${c && c.n ? `${abreviar(c.p25)} a ${abreviar(c.p75)} <small>(${c.n})</small>` : '-'}</td>`; }).join('')}</tr>`).join('');
+  $('tabela-bench-radar').innerHTML = `<thead>${cab}</thead><tbody>${corpo}</tbody>`;
+}
+
+montarFiltrosRadar();
+$('lanc-visao').addEventListener('change', trocarVisaoLanc);
+$('radar-log').addEventListener('change', () => { if (visaoRadar() && estado.lanc.dados && estado.lanc.dados.radar) desenharRadar(); });
+$('tabela-radar').addEventListener('click', (e) => {
+  const th = e.target.closest('th');
+  if (!th) return;
+  const o = estado.radarOrdem;
+  estado.radarOrdem = { col: th.dataset.col, desc: o.col === th.dataset.col ? !o.desc : !COLUNAS_RADAR.find((x) => x.id === th.dataset.col).txt };
+  desenharRadar();
+});
+
+// =====================================================================
 // Lançamentos Mapa: cada bolha é um grupo de lançamentos (Corporação,
 // Produto, Categoria…); eixo Y = RCD, eixo X = unidades, tamanho = nº de
 // SKUs lançados. Mesmos critérios de lançamento da "Lançamentos Mercado".
@@ -4270,6 +4833,8 @@ async function atualizarLmapa() {
     ini: Number($('lmapa-ini').value) || 0, fim: Number($('lmapa-fim').value),
     aoCorrigirFim: (f) => { $('lmapa-fim').value = String(f); },
   });
+  await aplicarRadar(M.dados, $('lmapa-data').value, $('lmapa-nivel').value === 'marca', false);
+  mostrarResumoRadar();
   M.barras = null; // o mercado das barras é buscado de novo quando preciso
   calcularLmapa();
 }
@@ -4541,7 +5106,8 @@ function faixaEixoSkus(comLinha, cats) {
 // Maduros = os demais (demanda que se mantém).
 function estagiosLmapa(linhas) {
   const M = estado.lmapa;
-  const lancados = new Set((M.dados ? M.dados.itens : []).map((it) => it.unidade));
+  // todos os lançamentos da página (os filtros do Radar não mudam o estágio de ninguém)
+  const lancados = new Set((M.dados ? M.dados.todos || M.dados.itens : []).map((it) => it.unidade));
   const queda = Number($('lmapa-desc').value) / 100;
   const porUn = new Map();
   for (const l of linhas) {
