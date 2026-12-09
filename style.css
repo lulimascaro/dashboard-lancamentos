@@ -524,3 +524,44 @@ body {
 .lmapa-so-barras[hidden], .lmapa-so-bolhas[hidden] { display: none !important; }
 .leg-linha-marcador { width: 22px; height: 0; border-top: 1.5px solid rgba(31,42,68,0.7); position: relative; flex-shrink: 0; }
 .leg-linha-marcador::after { content: ''; position: absolute; left: 7px; top: -4.5px; width: 7px; height: 7px; border-radius: 50%; background: rgba(31,42,68,0.7); }
+
+/* ---------- Radar de lançamentos ---------- */
+.barra-radar { padding-top: 6px; padding-bottom: 8px; border-top: 1px solid rgba(255,255,255,.15); gap: 16px; }
+.barra-radar .dd-botao.dd-largo { width: 160px; }
+.barra-radar .dd-painel-largo { width: 240px; }
+.barra-radar .lanc-faixa select { max-width: 70px !important; }
+.radar-rotulo { font-weight: 700; color: var(--amarelo); }
+.radar-n { font-size: 12px; opacity: .85; margin-left: auto; }
+.radar { display: flex; flex-direction: column; gap: 14px; }
+.radar-aviso { font-size: 12px; color: #555; background: #fff; border-radius: 6px; padding: 8px 12px; border-left: 4px solid var(--azul); }
+.radar-alerta { color: #9A5B00; margin-top: 2px; }
+.radar-topo { display: grid; grid-template-columns: minmax(0, 1fr) 260px; gap: 14px; }
+.grafico-radar { height: 460px; }
+.radar-card-mudou { height: auto; max-height: 492px; display: flex; flex-direction: column; }
+#radar-mudou { flex: 1; overflow-y: auto; padding: 6px 8px; font-size: 12px; }
+.radar-mudou-item { display: flex; gap: 8px; align-items: flex-start; padding: 5px 2px; border-bottom: 1px solid #eee; }
+.radar-mudou-item > span { font-size: 14px; line-height: 1.2; }
+.radar-vazio { color: #777; padding: 6px 2px; }
+.nota-radar { font-size: 12px; color: #777; padding: 6px 10px; }
+.nota-radar:empty { display: none; }
+.tabela-radar { border-collapse: collapse; width: 100%; font-size: 12.5px; background: #fff; }
+.tabela-radar th {
+  position: sticky; top: 0; z-index: 1; background: var(--cinza-escuro); color: #fff;
+  padding: 7px 8px; text-align: right; white-space: nowrap; font-weight: 600;
+}
+#tabela-radar th { cursor: pointer; user-select: none; }
+.tabela-radar th.ordenada { color: var(--amarelo); }
+.tabela-radar td { padding: 5px 8px; border-bottom: 1px solid #eee; text-align: right; white-space: nowrap; }
+.tabela-radar th:first-child, .tabela-radar td:first-child { text-align: left; }
+#tabela-radar td:first-child { white-space: normal; min-width: 180px; max-width: 320px; }
+.tabela-radar tbody tr:hover { background: #F7F7FB; }
+.tabela-radar thead tr + tr th { top: 30px; }
+.chip-faixa { display: inline-block; padding: 1px 7px; border-radius: 10px; font-size: 11.5px; color: #1F2A3A; white-space: nowrap; }
+.chip-faixa.escuro { color: #fff; }
+.ritmo-acima { color: var(--positivo); }
+.ritmo-abaixo { color: var(--negativo); }
+.ritmo-dentro { color: #777; }
+.radar-bloco { background: #fff; border-radius: 6px; box-shadow: 0 1px 3px rgba(0,0,0,.08); }
+.radar-bloco summary { cursor: pointer; padding: 8px 12px; font-weight: 700; color: var(--cinza-escuro); }
+.radar-bloco summary small { font-weight: 400; color: #777; }
+@media (max-width: 980px) { .radar-topo { grid-template-columns: 1fr; } }

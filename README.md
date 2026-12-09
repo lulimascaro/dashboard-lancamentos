@@ -6,7 +6,8 @@ farmacêutico: quais produtos foram lançados, como cada um evoluiu mês a mês 
 
 Páginas: **Filtros**, **Categorização**, **Gráfico e Tabela**, **Portfólio**, **Lançamentos Mercado** e
 **Lançamentos Mapa**. As duas últimas são o foco do dashboard; as demais dão o contexto do mercado
-filtrado e a manutenção da taxonomia.
+filtrado e a manutenção da taxonomia. Dentro da Lançamentos Mercado, o **Radar de lançamentos** prevê
+a faixa de faturamento do Ano 1 de cada lançamento (veja a seção abaixo).
 
 ## Privacidade
 
@@ -67,6 +68,65 @@ Horizonte) tem RCD, UND, Evol. e MS% sobre o mercado filtrado nos mesmos meses; 
 aparecem em cinza e itálico.
 
 O `exemplo.csv` tem 13 apresentações (10 marcas) com lançamentos fictícios entre out-23 e jun-26.
+
+## Radar de lançamentos
+
+O Radar fica na **Lançamentos Mercado** (seletor **Visão → Radar de lançamentos**) e serve para prever
+cedo, entre M2 e M6, em que faixa de faturamento cada lançamento vai fechar o Ano 1. Tudo em **RCD**.
+
+**Definições**
+
+- **M1** = mês de lançamento, pela mesma regra da página ("Considerar data de" e Nível).
+  **Ano 1** = RCD de M1 a M12; **Ano 2** = M13 a M24. **Mês de vida** = meses de M1 até o último mês com dados.
+- **Nível**: o seletor Nível da página (Apresentação = SKU, Produto/Marca = marca).
+- **Tipo** (só no nível Apresentação): **Marca nova** quando a marca não vendia antes do M1 do SKU;
+  **Extensão de linha** quando já vendia. A marca é olhada na base inteira, sem os filtros.
+- **Faixas do Ano 1**: Lançamento comum (abaixo de R$ 2 Mi), Bom (R$ 2 a 5 Mi), Forte (R$ 5 a 10 Mi),
+  Excelente (R$ 10 a 15 Mi) e Super lançamento (R$ 15 Mi ou mais). Cada limite vale para a faixa de cima
+  (R$ 5 Mi exatos = Forte). Nomes, limites e cores ficam num único lugar do `app.js`: a lista
+  `FAIXAS_RADAR`, no começo do bloco "Radar de lançamentos".
+
+**Histórico** (base dos cálculos): todos os lançamentos com M1 dentro da base e pelo menos 12 meses de
+dados, **inclusive os descontinuados depois** (sem eles a previsão fica otimista). Na regra padrão, é a
+mesma regra da página sem exigir venda no último mês. O histórico respeita os filtros da página Filtros
+(categoria, corporação etc.) e ignora o período "Lançados desde … até". O n usado aparece no topo do Radar
+e ao lado dos filtros. A lista de monitoramento continua com a regra atual da página.
+
+**Previsão do Ano 1 (multiplicador de curva)**
+
+- Em cada lançamento do histórico e para cada mês k de 1 a 11: multiplicador = Ano 1 ÷ RCD acumulado de M1 a Mk.
+  Guardamos o P25, o P50 e o P75 (percentil com interpolação linear, como o PERCENTIL.INC do Excel).
+- Previsão de um lançamento no mês k = acumulado até Mk × multiplicadores: P50 = previsão; P25 a P75 = intervalo.
+- No nível Apresentação, os multiplicadores são separados por Tipo quando o Tipo tem pelo menos 20 lançamentos
+  no histórico (`MIN_TIPO_RADAR`); senão usa todos juntos e o Radar avisa.
+- A partir de M12 vale o Ano 1 real. Entre M13 e M24 a tabela mostra a faixa real e o **Ano 2 até agora**,
+  dizendo se o acumulado está abaixo, dentro ou acima do corredor da faixa real naquele mês.
+
+**Backtest (confiabilidade)**: cada lançamento do histórico é previsto em k = 2 a 12 com os multiplicadores
+calculados **sem ele** (leave-one-out) e comparado com a faixa real. O bloco recolhível "Confiabilidade da
+previsão" mostra, por mês: % que acertou a faixa exata, % que errou por no máximo uma faixa e, para cada
+faixa, dos previstos nela, quantos % fecharam nela (com o n de previstos). Em M12 a previsão já é o Ano 1 real (100%).
+
+**Benchmarks**: para cada faixa, o corredor P25 a P75 das curvas de RCD acumulado (M1 a M24) dos lançamentos
+do histórico que fecharam o Ano 1 naquela faixa. A **referência da faixa** é o lançamento com o Ano 1 mais
+próximo da mediana da faixa. O bloco "Benchmarks das faixas" lista n, mediana, referência e corredores.
+
+**Tela**
+
+- **Filtros do Radar** (valem também na Lançamentos Mapa, com o mesmo estado nas duas páginas): Faixa prevista,
+  Faixa real (inclui "Ainda não fechou"), Mês de vida (de … a …, M1 a M24) e Tipo. Com eles vazios e a Visão
+  "Curvas", a página fica exatamente como antes. Com filtros, o gráfico, os cards e a tabela da Visão Curvas e
+  da Lançamentos Mapa passam a considerar só os lançamentos filtrados (as barras de estágio do Mapa continuam
+  com todos os lançamentos).
+- **Gráfico**: RCD acumulado em "mesmo ponto de partida" (M1 a M24), com os corredores das faixas sombreados
+  (cores do comum ao super em escala crescente), as linhas tracejadas das referências e os lançamentos filtrados
+  por cima (até 40, os de maior RCD acumulado). A escala logarítmica vem ligada para as faixas menores aparecerem.
+- **Tabela**: lançamento, Tipo, M1, mês de vida, RCD acumulado, Ano 1 previsto (P50 e intervalo P25 a P75),
+  faixa prevista (▲/▼ quando mudou), faixa real, referência mais próxima (a curva de referência mais perto do
+  acumulado no mesmo mês) e **índice de ritmo** = acumulado ÷ acumulado da referência da faixa prevista no mesmo mês.
+  Clique no cabeçalho para ordenar.
+- **Mudou de faixa**: lançamentos (entre M2 e M12) cuja faixa prevista subiu ou desceu em relação à previsão
+  do mês anterior.
 
 ## Taxonomia (Categoria 01–05) e página Categorização
 
@@ -134,7 +194,7 @@ O número aparece no rodapé do site.
 |---|---|
 | `index.html` | Estrutura das telas |
 | `style.css` | Cores e layout |
-| `app.js` | Leitura do CSV, taxonomia, filtros, Infoprice, gráficos, tabelas e todas as páginas |
+| `app.js` | Leitura do CSV, taxonomia, filtros, Infoprice, gráficos, tabelas, Radar de lançamentos e todas as páginas |
 | `exemplo.csv` | Dados fictícios para teste |
 | `exemplo_infoprice.csv` | Preços Infoprice fictícios para teste |
 | `taxonomia_exemplo.csv` | Taxonomia fictícia (N1–N5) compatível com o `exemplo.csv` |
