@@ -1,6 +1,12 @@
-# Dashboard de Mercado Farmacêutico
+# Dashboard de Lançamentos
 
-Site simples (só HTML, CSS e JavaScript) para analisar a base de mercado farmacêutico.
+Site simples (só HTML, CSS e JavaScript) para investigar **curvas de lançamento** na base de mercado
+farmacêutico: quais produtos foram lançados, como cada um evoluiu mês a mês desde o lançamento
+(RCD, unidades, market share e preço médio) e como os lançamentos se comparam entre si e com o mercado.
+
+Páginas: **Filtros**, **Categorização**, **Gráfico e Tabela**, **Portfólio**, **Lançamentos Mercado** e
+**Lançamentos Mapa**. As duas últimas são o foco do dashboard; as demais dão o contexto do mercado
+filtrado e a manutenção da taxonomia.
 
 ## Privacidade
 
@@ -40,13 +46,6 @@ empilhadas**: RCD MAT atual por "Legenda", segmentado em **Lançamentos** (os la
 **Em descontinuação** (RCD MAT atual 30/50/70% ou mais abaixo do maior MAT entre MAT-4 e MAT-1) e **Maduros**
 (os demais).
 
-## Pareto
-
-A página **Pareto** ordena os itens (dimensão escolhida em "Gráfico") do maior para o menor pela
-Medida (RCD, UND, RCON ou RPF) no Período escolhido, com a linha de % acumulado e as classes
-A (até 80%), B (80–95%) e C (acima de 95%). A tabela tem as colunas da página Gráfico e Tabela mais
-Part. %, % Acumulado e Classe. Clicar numa linha ou barra destaca o item no gráfico e filtra os cards.
-
 ## Portfólio
 
 A página **Portfólio** mostra uma matriz Linhas × Colunas em mapa de calor (RCD, UND ou Preço =
@@ -62,7 +61,7 @@ A página **Lançamentos Mercado** mostra só os produtos lançados no período 
 A data de lançamento vem da coluna `Lancamento Apresentacao` (data do Excel, ex.: 45778 = 01/05/2025)
 ou do primeiro mês com unidades vendidas. No nível "Produto/Marca", a marca é lançada no mês da sua
 primeira apresentação. O eixo pode ser o calendário ou "Mesmo ponto de partida" (Mês 1 = mês de
-lançamento de cada produto). Com "Incluir ELs e MAT+1" ligado, as ELs também entram como lançamentos.
+lançamento de cada produto).
 Na tabela, cada ano desde o lançamento (Ano 1 = Meses 1–12, Ano 2 = 13–24, Ano 3 = 25–36, conforme o
 Horizonte) tem RCD, UND, Evol. e MS% sobre o mercado filtrado nos mesmos meses; anos incompletos
 aparecem em cinza e itálico.
@@ -83,7 +82,7 @@ fora dela ficam com os da base). "-" nos níveis N1–N5 aparece como "(sem deta
 demais colunas aparece como "(sem informação)". A página Filtros mostra o painel **Validação da base**
 (códigos que casaram, meses do preço médio e um exemplo da conta).
 
-**Preço médio nas tabelas** (Gráfico e Tabela e Pareto): PF/UND, RCD/UND e RC/UND = Σ valor ÷ Σ unidades nos
+**Preço médio nas tabelas** (Gráfico e Tabela): PF/UND, RCD/UND e RC/UND = Σ valor ÷ Σ unidades nos
 3 últimos meses da base (terminando no último mês com algum valor diferente de zero, a mesma janela para todos),
 com Desc. Com. = 1 − RCD/UND ÷ PF/UND e Margem PDV = (RC/UND − RCD/UND) ÷ RC/UND. O botão **Drill-down**
 faz o clique numa linha descer um nível da hierarquia além de filtrar.
@@ -102,24 +101,6 @@ só no navegador. O site sugere a correspondência de cada coluna com uma aprese
 O RC de cada mês com Infoprice passa a ser a média das semanas do mês, e o RCON = RC × Unidades.
 
 O arquivo `exemplo_infoprice.csv` tem preços **fictícios** dos produtos do `exemplo.csv`, para teste.
-
-## Estudo de Lançamento (aba EL)
-
-A aba **EL** reproduz o formulário de Estudo de Lançamento com todos os campos editáveis e os
-cálculos atualizados enquanto se digita. Um arquivo `.html` no formato do `exemplo_el.html` pode ser
-importado (lido pelos rótulos das linhas e colunas). As ELs ficam **só no navegador**; use
-"Exportar ELs" (arquivo `.json`) como backup e "Importar ELs" para restaurar.
-
-Com o interruptor **"Incluir ELs e MAT+1"** (topo do dashboard) ligado, cada EL vira um SKU
-virtual na base: os meses 1–12 da EL entram no MAT atual e os meses 13–24 formam o período projetado
-**MAT+1** (os SKUs reais são projetados pela evolução definida no bloco "Projeção MAT+1" da aba EL).
-Desligado, o dashboard fica exatamente como sem as ELs.
-
-A página **EL Compilado** junta todas as ELs num OnePage (cards, gráficos e tabela resumo) pensado
-para imprimir em uma folha A4 paisagem (botão "Imprimir / PDF"). Na Medida **UN**, os gráficos comparam
-Sell-out (Demanda UN, linha contínua) e Sell-in (Sell-In UN, linha tracejada).
-
-O `exemplo_el.html` é **fictício**, apenas para teste.
 
 ## Copiar como imagem
 
@@ -149,10 +130,8 @@ O número aparece no rodapé do site.
 |---|---|
 | `index.html` | Estrutura das telas |
 | `style.css` | Cores e layout |
-| `app.js` | Leitura do CSV, filtros, gráficos e tabela |
+| `app.js` | Leitura do CSV, taxonomia, filtros, Infoprice, gráficos, tabelas e todas as páginas |
 | `exemplo.csv` | Dados fictícios para teste |
 | `exemplo_infoprice.csv` | Preços Infoprice fictícios para teste |
-| `el.js` | Aba EL (Estudo de Lançamento) |
-| `exemplo_el.html` | EL fictícia para teste |
 | `taxonomia_exemplo.csv` | Taxonomia fictícia (N1–N5) compatível com o `exemplo.csv` |
-| `compilado.js` | Página EL Compilado (OnePage de todas as ELs) |
+| `taxonomia.csv` | Taxonomia publicada pelo dono do repositório (por `cd_apresentacao`, sem nomes de produtos ou empresas) |

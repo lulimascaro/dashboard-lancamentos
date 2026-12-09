@@ -1,5 +1,5 @@
 // =====================================================================
-// Dashboard de Mercado Farmacêutico
+// Dashboard de Lançamentos (curvas de lançamento no mercado farmacêutico)
 // Tudo roda dentro do navegador: o CSV é lido do computador do usuário
 // e processado pelo DuckDB-WASM localmente. Nada é enviado a servidores.
 // =====================================================================
@@ -48,7 +48,7 @@ const CORES = ['#6B76A6', '#A58BDB', '#F2C94C', '#4FA3A5', '#E07B53', '#8BB174',
   '#7FB3D5', '#D4AC0D', '#6C3483', '#48C9B0', '#CB4335', '#85929E', '#F0B27A'];
 const COR_OUTROS = '#BDBDBD';
 const MAX_SERIES = 50;          // limite de segurança de cores no gráfico (o resto vira "Outros")
-const MAX_OPCOES_VISIVEIS = 300; // itens mostrados nas caixas suspensas das abas de preço
+const MAX_OPCOES_VISIVEIS = 300; // itens mostrados nas caixas suspensas com busca (de-para do Infoprice)
 const MAX_LINHAS_TABELA = 1000;
 
 // ---------------------------------------------------------------------
@@ -303,12 +303,12 @@ async function carregarArquivo(arquivo) {
       selects.push(`SUM(CASE WHEN ${ehUnd} THEN ${periodos[p]} END) AS und_${p}`);
       selects.push(`SUM(CASE WHEN ${ehUnd} THEN ${periodos[p]} * ${qtd} END) AS dos_${p}`);
     }
-    // RC (RCON) e PF (RPF) para a aba Preço
+    // RC (RCON) e PF (RPF): preço médio das tabelas e correção Infoprice
     for (const p in periodos) {
       selects.push(`SUM(CASE WHEN ${med} = 'RCON' THEN ${periodos[p]} END) AS rc_${p}`);
       selects.push(`SUM(CASE WHEN ${med} = 'RPF' THEN ${periodos[p]} END) AS pf_${p}`);
     }
-    // Valores de cada mês (para o Tempo = Mês e para a aba Preço)
+    // Valores de cada mês (Tempo = Mês, preço médio e linha do tempo dos lançamentos)
     meses.forEach((m, i) => {
       const v = `num(${sqlColuna(m.coluna)})`;
       selects.push(`SUM(CASE WHEN ${med} = 'RCD' THEN ${v} END) AS rcd_m${i}`);
@@ -331,11 +331,7 @@ async function carregarArquivo(arquivo) {
     estado.arquivoAtual = null;
 
     // número de cada linha + cópia do RC original (para ligar/desligar a correção Infoprice)
-    // + colunas das ELs (SKUs virtuais) e do MAT+1 (meses 13–24 das ELs)
-    const colsMatp = ['rcd', 'und', 'dos', 'rc', 'pf'].map((m) => `CAST(NULL AS DOUBLE) AS ${m}_MATP`);
-    const colsMesP = Array.from({ length: 12 }, (_, j) => ['rcd', 'und', 'rc', 'pf'].map((m) => `CAST(NULL AS DOUBLE) AS ${m}_p${j}`)).flat();
-    await estado.conn.query(`CREATE OR REPLACE TABLE fato AS SELECT row_number() OVER () AS rid, *,
-      FALSE AS is_el, FALSE AS el_sempre, CAST(NULL AS VARCHAR) AS el_id, ${[...colsMatp, ...colsMesP].join(', ')} FROM fato`);
+    await estado.conn.query('CREATE OR REPLACE TABLE fato AS SELECT row_number() OVER () AS rid, * FROM fato');
     estado.colunasRc = [...Object.keys(periodos).map((p) => `rc_${p}`), ...meses.map((_, i) => `rc_m${i}`)];
     await estado.conn.query(`CREATE OR REPLACE TABLE rc_orig AS SELECT rid, ${estado.colunasRc.join(', ')} FROM fato`);
     // CLASSIF. GERAL da base (a taxonomia substitui; daqui dá para voltar a elas)
@@ -360,8 +356,6 @@ async function carregarArquivo(arquivo) {
     prepararInterface();
     // arquivos Infoprice já carregados valem também para a nova base
     if (estado.ip.arquivos.length) await reprocessarInfoprice();
-    estado.cacheValoresEL = {};
-    await reconstruirEL();
     await carregarLinhasCategorizacao();
     estado.tax.antes = new Map();
     estado.tax.selecionadas = new Set();
@@ -411,8 +405,6 @@ function clausulaWhere(excetoKey) {
     partes.push(`d_${d.key} ${f.modo === 'inc' ? 'IN' : 'NOT IN'} (${lista})`);
   }
   if (!partes.length) return '';
-  // ELs marcadas "Incluir sempre no mercado filtrado" passam por qualquer filtro
-  if (elLigado()) return `WHERE ((${partes.join(' AND ')}) OR (is_el AND el_sempre))`;
   return 'WHERE ' + partes.join(' AND ');
 }
 
@@ -456,11 +448,7 @@ function prepararInterface() {
   renderizarSeletores();
   prepararLanc();
   prepararLmapa();
-  prepararPareto();
   prepararPortfolio();
-  prepararPreco();
-  prepararPreco2();
-  prepararPreco3();
 }
 
 function criarCardFiltro(d) {
@@ -591,23 +579,14 @@ async function atualizarTudo() {
     ? 'Filtros: ' + ativos.map((d) => d.rotulo).join(', ')
     : 'Sem filtros aplicados';
 
-  await calcularSugestaoProj();
   estado.analisePendente = true;
-  estado.precoPendente = true;
   if (estado.pagina === 'analise') await atualizarAnalise();
   estado.lancPendente = true;
-  estado.paretoPendente = true;
-  if (estado.pagina === 'pareto') await atualizarPareto();
   estado.portPendente = true;
   if (estado.pagina === 'port') await atualizarPortfolio();
   if (estado.pagina === 'lanc') await atualizarLanc();
   estado.lmapaPendente = true;
   if (estado.pagina === 'lmapa') await atualizarLmapa();
-  if (estado.pagina === 'preco') await atualizarPreco();
-  estado.preco2Pendente = true;
-  if (estado.pagina === 'preco2') await atualizarPreco2();
-  estado.preco3Pendente = true;
-  if (estado.pagina === 'preco3') await atualizarPreco3();
 }
 
 function zerarFiltros() {
@@ -779,9 +758,6 @@ function whereAnalise() {
 
 async function trocarPagina(pagina) {
   if (!PAGINAS.some(([p]) => p === pagina)) pagina = 'filtros';
-  // edição da EL ainda esperando: grava agora e espera a base ser atualizada
-  if (window.estudosEL) window.estudosEL.descarregar();
-  if (estado.promessaEL) await estado.promessaEL;
   estado.pagina = pagina;
   try { localStorage.setItem(CHAVE_PAGINA, pagina); } catch { /* sem armazenamento */ }
   marcarMenu(pagina);
@@ -792,23 +768,12 @@ async function trocarPagina(pagina) {
   $('pagina-analise').hidden = pagina !== 'analise';
   $('pagina-lanc').hidden = pagina !== 'lanc';
   $('pagina-lmapa').hidden = pagina !== 'lmapa';
-  $('pagina-pareto').hidden = pagina !== 'pareto';
   $('pagina-port').hidden = pagina !== 'port';
-  $('pagina-preco').hidden = pagina !== 'preco';
-  $('pagina-preco2').hidden = pagina !== 'preco2';
-  $('pagina-preco3').hidden = pagina !== 'preco3';
-  $('pagina-el').hidden = pagina !== 'el';
-  $('pagina-elcomp').hidden = pagina !== 'elcomp';
-  if (pagina === 'elcomp' && window.compilado) window.compilado.mostrar();
   if (pagina === 'analise') {
     if (estado.analisePendente) atualizarAnalise();
     else Object.values(estado.graficos).forEach((g) => g.resize());
   }
   if (pagina === 'port' && estado.portPendente) atualizarPortfolio();
-  if (pagina === 'pareto') {
-    if (estado.paretoPendente) atualizarPareto();
-    else desenharGraficoPareto();
-  }
   if (pagina === 'lmapa') {
     if (estado.lmapaPendente) atualizarLmapa();
     else desenharLmapa();
@@ -816,19 +781,6 @@ async function trocarPagina(pagina) {
   if (pagina === 'lanc') {
     if (estado.lancPendente) atualizarLanc();
     else desenharLancTudo();
-  }
-  if (pagina === 'preco') {
-    if (estado.precoPendente) atualizarPreco();
-    else if (estado.graficoPreco) { estado.graficoPreco.resize(); desenharPreco(); }
-  }
-  if (pagina === 'preco2') {
-    // o produto é compartilhado com outras abas: se mudou lá, recalcula aqui
-    if (estado.preco2Pendente || estado.p2.produtoUsado !== estado.produtoCompartilhado) atualizarPreco2();
-    else desenharPreco2();
-  }
-  if (pagina === 'preco3') {
-    if (estado.preco3Pendente || estado.p3.produtoUsado !== estado.produtoCompartilhado) atualizarPreco3();
-    else desenharPreco3();
   }
 }
 
@@ -862,11 +814,6 @@ async function atualizarKpis(T, where, alvo = 'kpis') {
     ['kpi-cont', '#Marcas', inteiro(k.marcas)],
     ['kpi-cont', '#SKUs', inteiro(k.skus)],
   ];
-  if (T === 'MAT' && elLigado()) {
-    const [p] = await consultar(`SELECT SUM(${exprMATP('rcd')}) r, SUM(${exprMATP('und')}) u FROM fato ${where}`);
-    cards.splice(3, 0, ['kpi-rcd kpi-proj', 'RCD MAT+1 (proj.)', `${abreviar(p.r)} <small>${percentual(evolucao(p.r, k.r0))}</small>`]);
-    cards.splice(7, 0, ['kpi-und kpi-proj', 'UND MAT+1 (proj.)', `${abreviar(p.u)} <small>${percentual(evolucao(p.u, k.u0))}</small>`]);
-  }
   $(alvo).innerHTML = cards.map(([cls, rotulo, valor]) =>
     `<div class="kpi ${cls}"><div class="kpi-rotulo">${rotulo}</div><div class="kpi-valor">${valor}</div></div>`).join('');
 }
@@ -877,18 +824,14 @@ let ultimoGrafico = null;
 // Colunas e rótulos do eixo X conforme o Tempo
 function periodosGrafico() {
   const tempo = $('sel-tempo').value;
-  const projetado = new Set();
   if (tempo === 'MES') {
     const rotulos = [...estado.meses];
     const colunas = estado.meses.map((_, i) => `m${i}`);
-    // MAT+1 mês a mês (marcados com *)
-    if (elLigado()) rotulosProjetados().forEach((r, j) => { projetado.add(rotulos.length); rotulos.push(r + '*'); colunas.push(`p${j}`); });
-    return { mes: true, rotulos, colunas, projetado, atual: estado.meses.length - 1 };
+    return { mes: true, rotulos, colunas, atual: estado.meses.length - 1 };
   }
   const rotulos = [`${tempo}-4`, `${tempo}-3`, `${tempo}-2`, `${tempo}-1`, tempo];
   const colunas = [4, 3, 2, 1, 0].map((k) => `${tempo}${k}`);
-  if (elLigado() && tempo === 'MAT') { projetado.add(5); rotulos.push('MAT+1'); colunas.push('MATP'); }
-  return { mes: false, rotulos, colunas, projetado, atual: 4 };
+  return { mes: false, rotulos, colunas, atual: 4 };
 }
 
 async function atualizarGraficos() {
@@ -896,9 +839,9 @@ async function atualizarGraficos() {
   const dims = estado.dimsGrafico;
   const per = periodosGrafico();
   const grupo = dims.length ? `concat_ws(' | ', ${dims.map(exprDim).join(', ')})` : `'Total'`;
-  const somas = per.colunas.map((c, i) => `SUM(${colExpr('rcd', c)}) r_${i}, SUM(${colExpr('und', c)}) u_${i}`).join(', ');
-  const linhas = await consultar(`SELECT ${grupo} AS g, ${somas}, bool_or(is_el) AS el FROM fato ${whereAnalise()} GROUP BY 1`);
-  for (const l of linhas) l.r0 = l['r_' + per.atual]; // ranking pelo RCD do período atual (não o projetado)
+  const somas = per.colunas.map((c, i) => `SUM(rcd_${c}) r_${i}, SUM(und_${c}) u_${i}`).join(', ');
+  const linhas = await consultar(`SELECT ${grupo} AS g, ${somas} FROM fato ${whereAnalise()} GROUP BY 1`);
+  for (const l of linhas) l.r0 = l['r_' + per.atual]; // ranking pelo RCD do período atual
   ultimoGrafico = { linhas, per };
   desenharGraficos();
 }
@@ -916,11 +859,10 @@ async function atualizarGraficosEstagios() {
   if (!Number.isFinite(fim)) fim = N - 1;
   const queda = Number($('lmapa-desc').value) / 100;
   const crit = exprMesLancSku(modo);
-  const { lancSku, mesEL } = crit;
-  const somas = per.colunas.map((c, i) => `SUM(${colExpr('rcd', c)}) r_${i}, SUM(${colExpr('und', c)}) u_${i}`).join(', ');
+  const somas = per.colunas.map((c, i) => `SUM(rcd_${c}) r_${i}, SUM(und_${c}) u_${i}`).join(', ');
   const pico = 'greatest(m1, m2, m3, m4)';
   const linhas = await consultar(`WITH b AS (
-      SELECT *, CASE WHEN is_el THEN ${mesEL} ELSE ${lancSku} END AS l_sku, ${un} AS unidade, ${crit.colunas} FROM fato ${whereAnalise()}
+      SELECT *, ${crit.lancSku} AS l_sku, ${un} AS unidade, ${crit.colunas} FROM fato ${whereAnalise()}
     ), u AS (
       SELECT unidade, min(l_sku) AS l, ${crit.cond('')} AS e_lanc,
         ${[0, 1, 2, 3, 4].map((k) => `SUM(COALESCE(rcd_MAT${k}, 0)) AS m${k}`).join(', ')} FROM b GROUP BY 1
@@ -988,7 +930,6 @@ function desenharGraficos() {
   desenharGrafico('grafico-rcd', grupos, 'r_', per, totalGeral, tipo);
   desenharGrafico('grafico-und', grupos, 'u_', per, totalGeral, tipo);
   desenharLegenda(grupos);
-  if (per.projetado.size) nota += (nota ? ' ' : '') + (per.mes ? '* meses projetados (MAT+1).' : 'MAT+1 = projetado (hachurado).');
   $('nota-grafico').textContent = nota;
 }
 
@@ -997,7 +938,7 @@ function desenharLegenda(grupos, estatica = false) {
   $('legenda')._estatica = estatica;
   $('legenda').innerHTML = grupos.map((g, i) =>
     `<div class="leg-item${estatica ? ' estatica' : ''}${!estatica && estado.ocultas.has(g.nome) ? ' oculta' : ''}" data-i="${i}" title="${escaparHtml(g.nome)}">
-      <span class="leg-cor" style="background:${g.cor}"></span><span class="leg-nome">${escaparHtml(g.nome)}</span>${g.linha && g.linha.el ? '<span class="tag-el">EL</span>' : ''}
+      <span class="leg-cor" style="background:${g.cor}"></span><span class="leg-nome">${escaparHtml(g.nome)}</span>
     </div>`).join('');
   $('legenda')._grupos = grupos;
 }
@@ -1011,7 +952,7 @@ function alternarSerie(nome) {
 }
 
 // ----- Waterfall ("Movimentações do Mercado") -----
-const WF = { total: '#6B76A6', aumento: '#3BAA4A', queda: '#D9534F', outros: '#F2C94C', projetado: '#AEB4D2' };
+const WF = { total: '#6B76A6', aumento: '#3BAA4A', queda: '#D9534F', outros: '#F2C94C' };
 
 // Totais de cada período e, entre eles, a variação dos N itens que mais mudaram.
 // Truque clássico: uma barra invisível de "base" empilhada sob a barra visível.
@@ -1027,8 +968,7 @@ function desenharWaterfall(id, linhas, prefixo, per, n) {
   const barras = []; // { nome, base, altura, valor, cor, info }
   indices.forEach((i, k) => {
     const t = total(i);
-    const proj = per.projetado.has(i);
-    barras.push({ nome: per.rotulos[i], base: 0, altura: t, valor: t, cor: proj ? WF.projetado : WF.total, info: proj ? 'Total projetado' : 'Total' });
+    barras.push({ nome: per.rotulos[i], base: 0, altura: t, valor: t, cor: WF.total, info: 'Total' });
     if (k === indices.length - 1) return;
     const j = indices[k + 1];
     const transicao = `${per.rotulos[i]} → ${per.rotulos[j]}`;
@@ -1171,14 +1111,6 @@ function desenharGrafico(id, grupos, prefixo, per, totalGeral, tipo, opcoes = {}
     return serie;
   });
 
-  // períodos projetados (MAT+1): mais claros e hachurados
-  if (per.projetado.size || grupos.some((g) => g.proj && g.proj.size)) {
-    series.forEach((s, k) => {
-      const proj = grupos[k].proj;
-      s.data = s.data.map((d, i) => (per.projetado.has(i) || (proj && proj.has(i))
-        ? { ...d, itemStyle: { opacity: 0.55, decal: HACHURA }, symbol: 'emptyCircle' } : d));
-    });
-  }
   if (opcoes.extras) series.push(...opcoes.extras);
 
   // total escrito acima das barras/áreas empilhadas (série invisível)
@@ -1224,7 +1156,7 @@ function desenharGrafico(id, grupos, prefixo, per, totalGeral, tipo, opcoes = {}
     labelLayout: mes ? { hideOverlap: true } : undefined,
     xAxis: {
       type: 'category', data: per.rotulos, boundaryGap: ehBarra || n === 1,
-      axisLabel: { rotate: mes ? 90 : 0, fontSize: mes ? 9 : 12, formatter: (v) => (v === 'MAT+1' ? 'MAT+1\n(projetado)' : v) },
+      axisLabel: { rotate: mes ? 90 : 0, fontSize: mes ? 9 : 12 },
     },
     yAxis: cem
       ? { type: 'value', max: 100, axisLabel: { formatter: (v) => v + '%' } }
@@ -1236,27 +1168,19 @@ function desenharGrafico(id, grupos, prefixo, per, totalGeral, tipo, opcoes = {}
 
 // ----- Tabela (matriz com níveis) -----
 // pu/pp/pr/pc = unidades, PF, RCD e RC somados na janela fixa de 3 meses (preço médio)
-const CAMPOS_TABELA = ['r0', 'r1', 'r4', 'u0', 'u1', 'u4', 'd0', 'rP', 'uP', 'pu', 'pp', 'pr', 'pc'];
+const CAMPOS_TABELA = ['r0', 'r1', 'r4', 'u0', 'u1', 'u4', 'd0', 'pu', 'pp', 'pr', 'pc'];
 const SEP = '\u0001'; // separador interno do "caminho" de cada linha
 
-const COLUNAS_TABELA = (T, comProjecao = false) => [
+const COLUNAS_TABELA = (T) => [
   { id: 'r0', titulo: `RCD ${T}`, tipo: 'num', cor: '#6B76A6' },
   { id: 'msR', titulo: 'MS% RCD', tipo: 'pct', cor: '#F2C94C' },
   { id: 'evR', titulo: `Evol. ${T} RCD`, tipo: 'var' },
   { id: 'cgR', titulo: 'CAGR 5Y RCD', tipo: 'var' },
-  ...(comProjecao ? [
-    { id: 'rP', titulo: 'RCD MAT+1', tipo: 'num', cor: '#AEB4D2', proj: true },
-    { id: 'evRP', titulo: 'Evol. MAT+1 RCD', tipo: 'var', proj: true },
-  ] : []),
   { id: 'u0', titulo: `UND ${T}`, tipo: 'num', cor: '#A58BDB' },
   { id: 'msU', titulo: 'MS% UND', tipo: 'pct', cor: '#F2C94C' },
   { id: 'msD', titulo: 'MS% DOSES', tipo: 'pct', cor: '#F2C94C' },
   { id: 'evU', titulo: `Evol. ${T} UND`, tipo: 'var' },
   { id: 'cgU', titulo: 'CAGR 5Y UND', tipo: 'var' },
-  ...(comProjecao ? [
-    { id: 'uP', titulo: 'UND MAT+1', tipo: 'num', cor: '#CDBDEB', proj: true },
-    { id: 'evUP', titulo: 'Evol. MAT+1 UND', tipo: 'var', proj: true },
-  ] : []),
   // preço médio ponderado na janela fixa de 3 meses (Σ valor ÷ Σ unidades)
   { id: 'pfU', titulo: 'PF/UND', tipo: 'rs', calor: true },
   { id: 'rcdU', titulo: 'RCD/UND', tipo: 'rs', calor: true },
@@ -1280,8 +1204,6 @@ function completarNo(no, total) {
   no.cgR = cagr(no.r0, no.r4);
   no.evU = evolucao(no.u0, no.u1);
   no.cgU = cagr(no.u0, no.u4);
-  no.evRP = evolucao(no.rP, no.r0);
-  no.evUP = evolucao(no.uP, no.u0);
   // preço médio na janela de 3 meses; sem unidades = em branco
   no.pfU = no.pu > 0 && no.pp ? no.pp / no.pu : null;
   no.rcdU = no.pu > 0 && no.pr ? no.pr / no.pu : null;
@@ -1298,7 +1220,7 @@ async function calcularJanelaPreco() {
   if (n) {
     const somas = estado.meses.map((_, i) => ['rcd', 'und', 'pf', 'rc'].map((m) => `ABS(COALESCE(${m}_m${i}, 0))`).join(' + '))
       .map((e, i) => `SUM(${e}) AS s${i}`);
-    const [r] = await consultar(`SELECT ${somas.join(', ')} FROM fato WHERE NOT is_el`);
+    const [r] = await consultar(`SELECT ${somas.join(', ')} FROM fato`);
     let fim = -1;
     for (let i = n - 1; i >= 0; i--) if ((r['s' + i] || 0) > 0) { fim = i; break; }
     if (fim >= 0) {
@@ -1370,9 +1292,7 @@ async function atualizarTabela() {
   const linhas = await consultar(`SELECT ${grupos.length ? grupos.join(', ') + ',' : ''}
       SUM(rcd_${T}0) r0, SUM(rcd_${T}1) r1, SUM(rcd_${T}4) r4,
       SUM(und_${T}0) u0, SUM(und_${T}1) u1, SUM(und_${T}4) u4,
-      SUM(dos_${T}0) d0, ${somasJanelaPreco()},
-      ${T === 'MAT' && elLigado() ? `SUM(${exprMATP('rcd')}) rP, SUM(${exprMATP('und')}) uP,` : ''}
-      bool_or(is_el) AS el
+      SUM(dos_${T}0) d0, ${somasJanelaPreco()}
     FROM fato ${clausulaWhere(null)} ${grupos.length ? 'GROUP BY ALL' : ''}`);
 
   // monta a árvore: cada nível soma os valores dos níveis abaixo
@@ -1388,13 +1308,12 @@ async function atualizarTabela() {
         no.filhos.set(valor, filho);
       }
       somarCampos(filho, l, CAMPOS_TABELA);
-      if (l.el) filho.el = true; // a linha tem SKU de EL
       no = filho;
     });
   }
   const completarTudo = (no) => { completarNo(no, raiz); no.filhos.forEach(completarTudo); };
   completarTudo(raiz);
-  ultimaTabela = { raiz, T, dims: [...dims], projecao: T === 'MAT' && elLigado() };
+  ultimaTabela = { raiz, T, dims: [...dims] };
   desenharTabela();
 }
 
@@ -1440,7 +1359,7 @@ function linhaSelecionada(caminho) {
 function desenharTabela() {
   if (!ultimaTabela) return;
   const { raiz, T, dims } = ultimaTabela;
-  const colunas = COLUNAS_TABELA(T, ultimaTabela.projecao);
+  const colunas = COLUNAS_TABELA(T);
   const { col, desc } = estado.ordem;
   const ultimoNivel = dims.length - 1;
 
@@ -1504,7 +1423,7 @@ function desenharTabela() {
     if (l.ehOutros) classes.push('linha-outros');
     if (haSelecao) classes.push(estado.selecao.has(l.caminho) ? 'selecionada' : linhaSelecionada(l.caminho) ? '' : 'apagada');
     return `<tr class="${classes.join(' ')}" data-i="${i}">
-      <td style="padding-left:${8 + (l.nivel - nivelBase) * 20}px">${botao}${escaparHtml(l.nome)}${l.el ? '<span class="tag-el">EL</span>' : ''}</td>
+      <td style="padding-left:${8 + (l.nivel - nivelBase) * 20}px">${botao}${escaparHtml(l.nome)}</td>
       ${colunas.map((c) => celula(l, c, true)).join('')}</tr>`;
   }).join('') + '</tbody>';
   const nomeTotal = estado.drillCaminho.length ? `Total — ${escaparHtml(estado.drillCaminho.map((e) => e.nome).join(' › '))}` : 'Total';
@@ -1592,13 +1511,11 @@ function textoDrill(pilha) {
   return pilha.length ? 'Em: ' + pilha.map((e) => e.nome).join(' › ') : '';
 }
 function limparDrills() {
-  const havia = estado.drillCaminho.length || estado.par.drillCaminho.length || estado.lmapa.drillCaminho.length;
+  const havia = estado.drillCaminho.length || estado.lmapa.drillCaminho.length;
   estado.drillCaminho = [];
-  estado.par.drillCaminho = [];
   if (estado.lmapa.drillCaminho.length) { estado.lmapa.drillCaminho = []; if (estado.lmapa.tabela) aplicarSelecaoLmapa(); }
   if (!havia) return;
   if (ultimaTabela) aplicarSelecao();
-  if (estado.par.tabela) aplicarSelecaoPareto();
 }
 function marcarDrill() {
   document.querySelectorAll('.btn-drill').forEach((b) => {
@@ -1612,7 +1529,6 @@ document.querySelectorAll('.btn-drill').forEach((b) => b.addEventListener('click
   marcarDrill();
   if (!estado.drill) limparDrills(); // desligado: volta para a tabela inteira
   if (ultimaTabela) desenharTabela();
-  if (estado.par.tabela) desenharTabelaPareto();
   if (estado.lmapa.tabela) desenharTabelaLmapa();
 }));
 marcarDrill();
@@ -1696,26 +1612,15 @@ $('versao').innerHTML = `<span class="texto-taxonomia"></span> · versão ${esca
 window.addEventListener('resize', () => Object.values(estado.graficos).forEach((g) => g.resize()));
 
 // =====================================================================
-// Aba Preço: preço médio ponderado por apresentação (valor ÷ unidades)
+// Utilidades compartilhadas: formato em R$, caixa suspensa genérica,
+// períodos (MAT/YTD) e cards de KPIs
 // =====================================================================
-const LARGURA_ROTULO_PRECO = 190; // coluna de rótulos da tabela = margem esquerda do gráfico
-const COR_RC = '#C0392B';
-const COR_INDEX = '#FFF4CC';
 const fmt2 = new Intl.NumberFormat('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const fmt3 = new Intl.NumberFormat('pt-BR', { minimumFractionDigits: 3, maximumFractionDigits: 3 });
-
-estado.preco = { index: null, conc: new Set(), qtd: new Set(), seletores: {} };
 
 function reais(v) {
   if (!valido(v)) return '-';
   return 'R$ ' + (Math.abs(v) < 1 && v !== 0 ? fmt3 : fmt2).format(v);
-}
-
-// clareia uma cor (mistura com branco)
-function clarear(hex, f = 0.55) {
-  const n = parseInt(hex.slice(1), 16);
-  const c = [(n >> 16) & 255, (n >> 8) & 255, n & 255].map((x) => Math.round(x + (255 - x) * f));
-  return '#' + c.map((x) => x.toString(16).padStart(2, '0')).join('');
 }
 
 // "10000FCC" -> { valor: 10000, unidade: 'FCC' };  "500 mg" -> { valor: 500, unidade: 'MG' }
@@ -1796,914 +1701,46 @@ function criarSeletorPreco(id, { unico, vazio, aoMudar }) {
   return sel;
 }
 
-function prepararPreco() {
-  const s = estado.preco.seletores;
-  s.index = criarSeletorPreco('dd-index', { unico: true, vazio: '(escolha)', aoMudar: atualizarPreco });
-  s.conc = criarSeletorPreco('dd-conc', { unico: false, vazio: 'Todas', aoMudar: atualizarPreco });
-  s.qtd = criarSeletorPreco('dd-qtd', { unico: false, vazio: 'Todas', aoMudar: atualizarPreco });
-  // "Último mês / 3 / 6 meses" só existem se a base tiver colunas mensais
-  const temMeses = estado.meses.length > 0;
-  $('preco-periodo').querySelectorAll('option[data-mensal]').forEach((o) => { o.hidden = !temMeses; });
-  $('preco-periodo').value = temMeses ? '6' : 'MAT';
-  estado.precoPendente = true;
-  // cor fixa por corporação (ordem alfabética, então é sempre a mesma)
-  consultar('SELECT DISTINCT d_corp AS c FROM fato ORDER BY 1').then((linhas) => {
-    estado.coresCorp = {};
-    linhas.forEach((l, i) => { estado.coresCorp[l.c] = CORES[i % CORES.length]; });
-  });
-}
 
-// Expressão SQL do período escolhido para uma medida (rcd, pf, rc, und)
-function exprPeriodoPreco(medida) {
-  const p = $('preco-periodo').value;
-  // MAT+1: SKUs reais = MAT × evolução da projeção; ELs = meses 13–24 (Ano 2)
-  if (p === 'MATP') return `COALESCE(${exprMATP(medida)}, 0)`;
-  if (p === 'MAT' || p === 'YTD') return `COALESCE(${medida}_${p}0, 0)`;
-  const n = estado.meses.length;
-  const k = Math.min(Number(p), n);
-  const partes = [];
-  for (let i = n - k; i < n; i++) partes.push(`COALESCE(${medida}_m${i}, 0)`);
-  return partes.length ? '(' + partes.join(' + ') + ')' : '0';
-}
-
-function descricaoPeriodo() {
-  const p = $('preco-periodo').value;
-  const n = estado.meses.length;
-  const ultimoMes = n ? estado.meses[n - 1] : '';
-  if (p === 'MATP') {
-    const r = rotulosProjetados();
-    return { longo: `MAT+1 projetado (${r[0]} a ${r[11]}; SKUs reais = MAT × evolução R$ ÷ evolução UND, ELs = Ano 2)`, curto: 'MAT+1' };
-  }
-  if (p === 'MAT') return { longo: `MAT (12 meses até ${ultimoMes || 'o último mês'})`, curto: 'MAT' };
-  if (p === 'YTD') return { longo: `YTD (ano até ${ultimoMes || 'o último mês'})`, curto: 'YTD' };
-  if (p === '1') return { longo: `Último mês (${ultimoMes})`, curto: ultimoMes };
-  const k = Math.min(Number(p), n);
-  return { longo: `Últimos ${k} meses (${estado.meses[n - k]} a ${ultimoMes})`, curto: `últ. ${k} meses` };
-}
-
-let ultimoPreco = null;
-// "MAT+1 (projetado)" só existe com as ELs ligadas
-function atualizarOpcaoMatp() {
-  const op = $('preco-periodo').querySelector('option[value="MATP"]');
-  op.hidden = !elLigado();
-  if (!elLigado() && $('preco-periodo').value === 'MATP') $('preco-periodo').value = 'MAT';
-}
-
-async function atualizarPreco() {
-  estado.precoPendente = false;
-  atualizarOpcaoMatp();
-  const s = estado.preco.seletores;
-  const where = clausulaWhere(null);
-  const e = (cond) => (where ? `${where} AND ${cond}` : `WHERE ${cond}`);
-  const lista = (set) => [...set].map(sqlTexto).join(', ');
-  const condConc = s.conc.valores.size ? `d_conc IN (${lista(s.conc.valores)})` : 'TRUE';
-  const condQtd = s.qtd.valores.size ? `d_qtd IN (${lista(s.qtd.valores)})` : 'TRUE';
-  const rcd = exprPeriodoPreco('rcd');
-
-  // opções dos seletores (respeitam a página Filtros e um ao outro)
-  const [apres, concs, qtds] = await Promise.all([
-    consultar(`SELECT d_apres AS v, SUM(${rcd}) AS r FROM fato ${where} GROUP BY 1`),
-    consultar(`SELECT DISTINCT d_conc AS v FROM fato ${e(condQtd)}`),
-    consultar(`SELECT DISTINCT d_qtd AS v FROM fato ${e(condConc)}`),
-  ]);
-  const alfabetica = (a, b) => String(a).localeCompare(String(b), 'pt-BR', { numeric: true });
-  s.index.opcoes = apres.map((l) => l.v).sort(alfabetica);
-  s.conc.opcoes = concs.map((l) => l.v).sort(alfabetica);
-  s.qtd.opcoes = qtds.map((l) => l.v).sort(alfabetica);
-  // index padrão: a apresentação com maior RCD no período
-  let index = [...s.index.valores][0];
-  if (!index || !s.index.opcoes.includes(index)) {
-    const maior = apres.reduce((m, l) => (!m || (l.r || 0) > (m.r || 0) ? l : m), null);
-    index = maior ? maior.v : null;
-    s.index.valores = new Set(index ? [index] : []);
-  }
-  Object.values(s).forEach((x) => x.desenhar());
-
-  if (!index) {
-    ultimoPreco = null;
-    $('preco-titulo').textContent = 'Preço';
-    $('tabela-preco').innerHTML = '';
-    $('preco-rodape').textContent = 'Nenhuma apresentação com os filtros atuais.';
-    if (estado.graficoPreco) estado.graficoPreco.clear();
-    return;
-  }
-
-  // a apresentação index sempre entra, mesmo fora dos filtros de concentração/quantidade
-  const linhas = await consultar(`SELECT d_apres AS apres,
-      any_value(d_produto) AS produto, any_value(sigla) AS sigla, any_value(d_corp) AS corp,
-      any_value(d_conc) AS conc, any_value(d_qtd) AS qtd, any_value(d_forma) AS forma, any_value(qtdnum) AS qtdnum,
-      SUM(${rcd}) AS rcd, SUM(${exprPeriodoPreco('pf')}) AS pf,
-      SUM(${exprPeriodoPreco('rc')}) AS rc, SUM(${exprPeriodoPreco('und')}) AS und,
-      bool_or(is_el) AS el
-    FROM fato ${e(`((${condConc} AND ${condQtd}) OR d_apres = ${sqlTexto(index)}${elLigado() ? ' OR is_el' : ''})`)}
-    GROUP BY 1`);
-
-  // cálculos por apresentação
-  const mesesPeriodo = indicesPeriodoPreco();
-  const porUnidade = (v, und) => (valido(v) && v !== 0 && und > 0 ? v / und : null);
-  for (const a of linhas) {
-    a.rcdU = porUnidade(a.rcd, a.und);
-    a.pfU = porUnidade(a.pf, a.und);
-    a.rcU = porUnidade(a.rc, a.und);
-    a.desc = a.rcdU !== null && a.pfU ? 1 - a.rcdU / a.pfU : null;
-    a.margem = a.rcdU !== null && a.rcU ? 1 - a.rcdU / a.rcU : null;
-    a.mkup = a.rcU !== null && a.rcdU ? a.rcU / a.rcdU - 1 : null;
-    a.rcDose = a.rcU !== null && a.qtdnum > 0 ? a.rcU / a.qtdnum : null;
-    a.ehIndex = a.apres === index;
-    a.ip = temIP(a.apres, mesesPeriodo); // RC corrigido com Infoprice em algum mês do período
-  }
-  const idx = linhas.find((a) => a.ehIndex);
-  const concIdx = lerConcentracao(idx.conc);
-  for (const a of linhas) {
-    a.indexRc = a.rcU !== null && idx.rcU ? (a.rcU / idx.rcU) * 100 : null;
-    const c = lerConcentracao(a.conc);
-    a.rcConc = a.rcDose !== null && concIdx && c && c.unidade === concIdx.unidade
-      ? a.rcDose * (concIdx.valor / c.valor) : null;
-  }
-
-  // "Top N por" escolhe QUAIS apresentações entram (maiores pelo total do período);
-  // "Ordenar por" define a ORDEM das colunas (preço médio, do maior para o menor)
-  const desc = (campo) => (a, b) => (valido(b[campo]) ? b[campo] : -Infinity) - (valido(a[campo]) ? a[campo] : -Infinity);
-  const n = Math.max(1, parseInt($('preco-topn').value, 10) || 10);
-  let itens = [...linhas].sort(desc($('preco-topn-por').value)).slice(0, n);
-  // o index e os SKUs das ELs sempre aparecem, mesmo fora do Top N
-  itens.push(...linhas.filter((a) => (a === idx || a.el) && !itens.includes(a)));
-  itens.sort(desc($('preco-ordem').value));
-
-  ultimoPreco = { itens, idx, concIdx, periodo: descricaoPeriodo(), total: linhas.length };
-  desenharPreco();
-}
-
-const nomeCurto = (a) => a.produto; // a coluna Produto já vem com a sigla do laboratório
-
-function desenharPreco() {
-  if (!ultimoPreco) return;
-  const { itens, idx, periodo, total } = ultimoPreco;
-  const s = estado.preco.seletores;
-  const cor = (a) => (estado.coresCorp && estado.coresCorp[a.corp]) || CORES[0];
-
-  // título automático
-  const filtros = [[...s.conc.valores].join(', '), [...s.qtd.valores].join(', ')].filter(Boolean).join(' ');
-  $('preco-titulo').textContent = `Preço${filtros ? ' — ' + filtros : ''} | Index: ${nomeCurto(idx)}`;
-
-  // ----- gráfico -----
-  const el = $('grafico-preco');
-  if (!estado.graficoPreco) estado.graficoPreco = echarts.init(el);
-  const g = estado.graficoPreco;
-  const posIndex = itens.indexOf(idx);
-  const largura = (el.clientWidth - LARGURA_ROTULO_PRECO) / itens.length;
-  const tamanho = largura < 80 ? 9 : 10;
-  const rotulo = (v) => (largura < 70 ? fmt2.format(v) : reais(v)); // colunas estreitas: sem "R$"
-  // segmento de cima (PF - RCD) só existe quando é positivo
-  const difPF = (a) => (valido(a.pfU) && valido(a.rcdU) && a.pfU - a.rcdU > 0 ? a.pfU - a.rcdU : null);
-  const NOMES = ['RCD (cor da corporação)', 'PF - RCD (tom claro)', 'RC (preço ao consumidor)'];
-
-  // volume: linha no eixo secundário com o total do período (métrica do "Top N por")
-  const comVolume = $('preco-volume').checked;
-  const metrica = $('preco-topn-por').value; // 'rcd' ou 'und'
-  const nomeVol = metrica === 'rcd' ? 'RCD total' : 'UND total';
-  el.style.height = '';
-  const somaR = itens.reduce((s2, a) => s2 + (a.rcd || 0), 0);
-  const somaU = itens.reduce((s2, a) => s2 + (a.und || 0), 0);
-  const volumes = itens.map((a) => Math.max(0, a[metrica] || 0));
-  const textoVol = (v) => {
-    if (metrica === 'rcd') return 'R$ ' + abreviar(v);
-    if (v >= 1e6) return fmt1.format(v / 1e6) + ' mi';
-    if (v >= 1e3) return fmt0.format(v / 1e3) + ' mil';
-    return fmt0.format(v);
-  };
-  const COR_VOL = 'rgba(31,42,68,0.7)';
-  // faixas verticais (px) já ocupadas em cada coluna pelos rótulos de RC, PF e RCD:
-  // preenchidas pela série do RC e lidas pela série das etiquetas do volume (desenhada depois)
-  const ocupado = [];
-  const seriesVolume = comVolume ? [
-    {
-      name: nomeVol, type: 'line', yAxisIndex: 1, z: 4, symbol: 'circle', symbolSize: 5,
-      lineStyle: { width: 1.5, color: COR_VOL }, itemStyle: { color: COR_VOL },
-      data: itens.map((a, i) => ({
-        value: volumes[i],
-        ...(a.ehIndex ? { symbolSize: 8, itemStyle: { color: '#F2C94C', borderColor: '#F2C94C' } } : {}),
-      })),
-    },
-    { // etiquetas do volume: acima do ponto; se colidirem com outro rótulo, abaixo; senão, acima de tudo
-      type: 'custom', yAxisIndex: 1, z: 5, silent: true, tooltip: { show: false },
-      data: itens.map((_, i) => [i, volumes[i]]),
-      renderItem: (params, api) => {
-        const i = params.dataIndex;
-        const [x, y] = api.coord([i, volumes[i]]);
-        const texto = textoVol(volumes[i]);
-        const fs = 9;
-        const h = fs + 6;
-        const w = texto.length * fs * 0.62 + 10;
-        const faixas = ocupado[i] || [];
-        const colide = (t) => faixas.some(([a1, a2]) => t < a2 + 3 && t + h > a1 - 3); // 3 px de folga
-        let topo = y - 6 - h;
-        if (colide(topo)) {
-          topo = y + 6;
-          if (colide(topo)) topo = Math.min(y - 6 - h, ...faixas.map(([a1]) => a1)) - h - 3;
-        }
-        topo = Math.max(params.coordSys.y - 4, topo);
-        return { type: 'group', children: [
-          { type: 'rect', shape: { x: x - w / 2, y: topo, width: w, height: h, r: 3 },
-            style: { fill: 'rgba(255,255,255,0.75)', stroke: itens[i].ehIndex ? '#F2C94C' : '#C9CED8', lineWidth: itens[i].ehIndex ? 1.5 : 1 } },
-          { type: 'text', x, y: topo + h / 2,
-            style: { text: texto, fill: '#1F2A44', font: `bold ${fs}px sans-serif`, textAlign: 'center', textVerticalAlign: 'middle' } },
-        ] };
-      },
-    },
-  ] : [];
-
-  g.setOption({
-    animation: false,
-    legend: {
-      left: 10, top: 6, itemWidth: 14, itemHeight: 10, textStyle: { fontSize: 11 },
-      data: [...NOMES, ...(comVolume ? [nomeVol] : [])], // a linha aparece como —●—
-    },
-    tooltip: {
-      trigger: 'axis', axisPointer: { type: 'shadow' },
-      formatter: (ps) => {
-        const a = itens[ps[0].dataIndex];
-        const d = valido(a.pfU) && valido(a.rcdU) ? a.pfU - a.rcdU : null;
-        // volume: totais e participação no total das colunas exibidas
-        const volume = comVolume ? `<hr style="margin:4px 0;border:none;border-top:1px solid #ddd">
-          RCD total: <b>${reais(a.rcd)}</b> (${percentual(divisao(a.rcd, somaR))} das colunas exibidas)<br>
-          UND total: <b>${inteiro(a.und)}</b> (${percentual(divisao(a.und, somaU))} das colunas exibidas)` : '';
-        return `<b>${escaparHtml(a.apres)}</b><br>${escaparHtml(a.corp)}<br>
-          RCD/UND: <b>${reais(a.rcdU)}</b><br>
-          PF/UND: <b>${reais(a.pfU)}</b><br>
-          PF - RCD: <b>${reais(d)}</b> (${percentual(divisao(d, a.pfU))} do PF)<br>
-          <span style="color:${COR_RC}">RC/UND: <b>${reais(a.rcU)}</b></span>${volume}`;
-      },
-    },
-    // right: 0 mantém as colunas alinhadas com a tabela; o eixo do volume fica por dentro, à direita
-    grid: { left: LARGURA_ROTULO_PRECO, right: 0, top: 60, bottom: 6 },
-    xAxis: { type: 'category', data: itens.map((a) => a.apres), axisLabel: { show: false }, axisTick: { show: false } },
-    yAxis: [
-      { type: 'value', axisLabel: { formatter: (v) => 'R$ ' + fmt0.format(v) }, max: (v) => v.max * 1.25 },
-      {
-        type: 'value', position: 'right', show: comVolume, min: 0, max: (v) => v.max * 1.1,
-        splitLine: { show: false }, axisLine: { show: false }, axisTick: { show: false },
-        axisLabel: { inside: true, showMaxLabel: false, fontSize: 9, color: '#B5BAC4', formatter: (v) => (metrica === 'rcd' ? abreviar(v) : textoVol(v)) },
-        name: `${nomeVol} (${periodo.curto})`, nameLocation: 'end', nameGap: 10,
-        nameTextStyle: { fontSize: 9, color: '#9AA0AA', align: 'right' },
-      },
-    ],
-    series: [
-      { // borda tracejada nas colunas das ELs
-        type: 'custom', silent: true, z: 1, tooltip: { show: false },
-        data: itens.map((a, i) => (a.el ? [i, 0] : null)).filter(Boolean),
-        renderItem: (params, api) => {
-          const cs = params.coordSys;
-          const w = api.size([1, 0])[0];
-          const x = api.coord([api.value(0), 0])[0];
-          return { type: 'rect', shape: { x: x - w / 2 + 2, y: 2, width: w - 4, height: cs.y + cs.height + 4 },
-            style: { fill: 'none', stroke: '#045b7b', lineWidth: 1.5, lineDash: [6, 4] } };
-        },
-      },
-      { // fundo amarelo-claro na coluna do index
-        type: 'custom', silent: true, z: 0, tooltip: { show: false }, data: posIndex >= 0 ? [[posIndex, 0]] : [],
-        renderItem: (params, api) => {
-          const cs = params.coordSys;
-          const w = api.size([1, 0])[0];
-          const x = api.coord([api.value(0), 0])[0];
-          return { type: 'rect', shape: { x: x - w / 2, y: 0, width: w, height: cs.y + cs.height + 6 }, style: { fill: COR_INDEX } };
-        },
-      },
-      { // segmento de baixo: RCD, com o valor em branco perto do topo
-        name: NOMES[0], type: 'bar', stack: 'preco', z: 2, barCategoryGap: '30%', barMaxWidth: 90,
-        itemStyle: { color: '#6B76A6' },
-        data: itens.map((a) => ({ value: a.rcdU, itemStyle: { color: cor(a) } })),
-        label: { show: true, position: 'insideTop', distance: 4, color: '#FFFFFF', fontSize: tamanho, formatter: (p) => rotulo(p.value) },
-      },
-      { // segmento de cima: PF - RCD (altura total = PF)
-        name: NOMES[1], type: 'bar', stack: 'preco', z: 2,
-        itemStyle: { color: clarear('#6B76A6') },
-        data: itens.map((a) => ({ value: difPF(a), itemStyle: { color: clarear(cor(a)) } })),
-      },
-      { // traço do RC + rótulos do RC e do PF, posicionados juntos para nunca colidirem
-        name: NOMES[2], type: 'custom', z: 3, itemStyle: { color: COR_RC },
-        encode: { x: 0, y: 1 }, tooltip: { show: false },
-        data: itens.map((a, i) => [i, valido(a.rcU) ? a.rcU : 0]),
-        renderItem: (params, api) => {
-          const a = itens[params.dataIndex];
-          const x = api.coord([params.dataIndex, 0])[0];
-          const yDe = (v) => api.coord([params.dataIndex, v])[1]; // pixels: menor = mais alto
-          const temPF = difPF(a) !== null;
-          const temRC = valido(a.rcU);
-          const H = tamanho + 4; // altura de uma linha de texto
-          const yRcd = yDe(a.rcdU || 0);
-          const topo = temPF ? yDe(a.pfU) : yRcd;
-          let basePF = temPF ? topo - 4 : null; // base (parte de baixo) do texto do PF
-          let baseRC = null;
-          const filhos = [];
-          if (temRC) {
-            const yRC = yDe(a.rcU);
-            baseRC = yRC - 5;
-            if (yRC <= topo) {
-              // traço acima da barra: se o PF encostar no traço, vai logo abaixo dele;
-              // sem espaço ali (rótulo do RCD), sobe para cima do rótulo do RC
-              if (temPF && basePF - H < yRC + 3) {
-                if (yRC + 3 + H <= yRcd + 2) basePF = yRC + 3 + H;
-                else basePF = baseRC - H - 2;
-              }
-            } else {
-              // traço atravessa a barra: o rótulo do RC sobe para cima da barra (e do PF)
-              baseRC = temPF ? basePF - H - 2 : topo - 4;
-            }
-            const w = api.size([1, 0])[0] * 0.7;
-            filhos.push({ type: 'line', shape: { x1: x - w / 2, y1: yRC, x2: x + w / 2, y2: yRC }, style: { stroke: COR_RC, lineWidth: 3 } });
-            filhos.push({ type: 'text', x, y: baseRC,
-              style: { text: reais(a.rcU) + (a.ip && valido(a.rcU) ? ' IP' : ''), fill: COR_RC, font: `bold ${tamanho + 1}px sans-serif`, textAlign: 'center', textVerticalAlign: 'bottom' } });
-          }
-          if (temPF) {
-            filhos.push({ type: 'text', x, y: basePF,
-              style: { text: rotulo(a.pfU), fill: '#3A3A3A', font: `${tamanho}px sans-serif`, textAlign: 'center', textVerticalAlign: 'bottom' } });
-          }
-          // o que já ocupa esta coluna (para as etiquetas do volume desviarem)
-          const faixasCol = [[yRcd + 2, yRcd + 6 + H]]; // valor do RCD dentro da barra
-          if (temPF) faixasCol.push([basePF - H, basePF]);
-          if (temRC) faixasCol.push([baseRC - H - 1, baseRC], [yDe(a.rcU) - 2, yDe(a.rcU) + 2]);
-          ocupado[params.dataIndex] = faixasCol;
-          return { type: 'group', children: filhos };
-        },
-      },
-      ...seriesVolume,
-    ],
-  }, true);
-  g.resize();
-
-  // ----- tabela (mesmas colunas do gráfico) -----
-  const concIdxTexto = idx.conc;
-  const pct = (v) => percentual(v);
-  const linhasTabela = [
-    ['RCD (R$/UND)', (a) => reais(a.rcdU)],
-    ['PF (R$/UND)', (a) => reais(a.pfU)],
-    ['RC (R$/UND)', (a) => reais(a.rcU) + marcaIP(a.ip && valido(a.rcU)), 'v-rc'],
-    ['Desc. Com.', (a) => pct(a.desc), ''],
-    ['Margem PDV', (a) => pct(a.margem)],
-    ['MKUP DIST', (a) => pct(a.mkup)],
-    [`Index RC vs ${nomeCurto(idx)}`, (a) => (valido(a.indexRc) ? fmt0.format(a.indexRc) : '-'), 'v-index'],
-    ['RC por dose', (a) => reais(a.rcDose) + marcaIP(a.ip && valido(a.rcDose)), 'v-rc'],
-    [`RC por ${concIdxTexto}`, (a) => reais(a.rcConc) + marcaIP(a.ip && valido(a.rcConc)), 'v-rc'],
-    [`RCD ${periodo.curto} (R$ mil)`, (a) => (a.rcd > 0 ? fmt1.format(a.rcd / 1000) : '-')],
-    [`UND ${periodo.curto} (mil)`, (a) => (a.und > 0 ? fmt1.format(a.und / 1000) : '-')],
-  ];
-  const cabecalho = `<thead><tr><th class="preco-rotulo">Apresentação</th>${itens.map((a) => `
-      <th class="${a.ehIndex ? 'col-index' : ''}${a.el ? ' col-el' : ''}" title="${escaparHtml(a.apres)}">${a.el ? '<span class="tag-el">EL</span>' : ''}
-        <b>${escaparHtml(nomeCurto(a).toUpperCase())}</b>
-        <small>${escaparHtml([a.conc, a.forma, a.qtd].join(' · '))}</small>
-      </th>`).join('')}</tr></thead>`;
-  const corpo = '<tbody>' + linhasTabela.map(([rotulo, f, cls = '']) =>
-    `<tr><td class="preco-rotulo ${cls}">${escaparHtml(rotulo)}</td>${itens.map((a) =>
-      `<td class="${cls}${a.ehIndex ? ' col-index' : ''}${a.el ? ' col-el' : ''}">${f(a)}</td>`).join('')}</tr>`).join('') + '</tbody>';
-  $('tabela-preco').innerHTML = `<colgroup><col style="width:${LARGURA_ROTULO_PRECO}px">${itens.map(() => '<col>').join('')}</colgroup>` + cabecalho + corpo;
-
-  $('preco-rodape').innerHTML = `Período: <b>${escaparHtml(periodo.longo)}</b>.
-    Preço médio ponderado = soma do valor no período ÷ soma das unidades (UND) no período.
-    ${total > itens.length ? `Mostrando ${itens.length} de ${total} apresentações.` : ''}
-    ${itens.some((a) => a.ip) ? `<br>${marcaIP(true)} ${NOTA_IP}.` : ''}`;
-}
-
-// meses (índices) do período escolhido na aba Preço
-function indicesPeriodoPreco() {
-  const p = $('preco-periodo').value;
-  if (p === 'MATP') return [];
-  if (p === 'MAT' || p === 'YTD') return indicesJanela(p, 0);
-  const n = estado.meses.length;
-  const k = Math.min(Number(p), n);
-  return Array.from({ length: k }, (_, j) => n - k + j);
-}
-
-['preco-periodo', 'preco-ordem', 'preco-topn-por'].forEach((id) => $(id).addEventListener('change', atualizarPreco));
-$('preco-volume').addEventListener('change', desenharPreco);
-$('preco-topn').addEventListener('input', () => { clearTimeout(estado.tempoTopnPreco); estado.tempoTopnPreco = setTimeout(atualizarPreco, 300); });
-window.addEventListener('resize', () => { if (estado.graficoPreco && estado.pagina === 'preco') { estado.graficoPreco.resize(); desenharPreco(); } });
-
-// =====================================================================
-// Aba Preço 2: evolução mensal do preço de um produto e MATs por apresentação
-// =====================================================================
-const COR_RCD_ESCURO = '#6B76A6';
-const COR_DIF_CLARO = '#B9C0DA';
-const COR_DESC = '#F2C94C';
-const LARGURA_MES = 46; // px por mês no gráfico principal (acima disso, rolagem horizontal)
-
-// "Produto (Sigla)" escolhido: compartilhado entre as abas Preço 2 e Preço 3
-estado.produtoCompartilhado = null;
-estado.p2 = { seletores: {}, graficos: {}, ocultas: new Set(), produtoUsado: null, dados: null };
-
-function prepararPreco2() {
-  const s = estado.p2.seletores;
-  s.produto = criarSeletorPreco('dd-p2-produto', {
-    unico: true, vazio: '(escolha)',
-    aoMudar: () => {
-      estado.produtoCompartilhado = [...s.produto.valores][0] || null;
-      s.apres.valores = new Set(); // apresentações de outro produto não valem mais
-      atualizarPreco2();
-    },
-  });
-  s.apres = criarSeletorPreco('dd-p2-apres', { unico: false, vazio: 'Todas', aoMudar: atualizarPreco2 });
-  // controle deslizante (compartilhado com a aba Preço 3): base inteira por padrão
-  const n = estado.meses.length;
-  for (const pre of ABAS_TEMPO) {
-    for (const id of [`${pre}-ini`, `${pre}-fim`]) { $(id).min = 0; $(id).max = Math.max(0, n - 1); }
-    $(`${pre}-tempo`).hidden = !n;
-  }
-  estado.tempo = { ini: 0, fim: Math.max(0, n - 1) };
-  atualizarRotulosTempo();
-  estado.p2.ocultas = new Set();
-  estado.preco2Pendente = true;
-}
-
-// abas com o controle de período compartilhado (prefixo dos ids no HTML)
-const ABAS_TEMPO = ['p2', 'p3'];
-estado.tempo = { ini: 0, fim: 0 };
-
-// leva o período compartilhado para os controles das duas abas
-function atualizarRotulosTempo() {
-  const { ini, fim } = estado.tempo;
-  const n = Math.max(1, estado.meses.length - 1);
-  for (const pre of ABAS_TEMPO) {
-    $(`${pre}-ini`).value = ini;
-    $(`${pre}-fim`).value = fim;
-    $(`${pre}-ini-txt`).value = estado.meses[ini] || '';
-    $(`${pre}-fim-txt`).value = estado.meses[fim] || '';
-    // pinta o trecho escolhido do trilho
-    $(`${pre}-trilho`).style.background =
-      `linear-gradient(90deg, #ccc ${ini / n * 100}%, var(--amarelo) ${ini / n * 100}%, var(--amarelo) ${fim / n * 100}%, #ccc ${fim / n * 100}%)`;
-  }
-}
-
-// cores fixas por apresentação (ordem alfabética dentro do produto), iguais nas abas Preço 2 e 3
-function coresPorApresentacao(todas) {
-  const cores = {};
-  todas.forEach((v, i) => { cores[v] = CORES[i % CORES.length]; });
-  return cores;
-}
 const ordemApresentacao = (a, b) => String(a).localeCompare(String(b), 'pt-BR', { numeric: true });
 
-const exprProdutoCorp = 'd_produto'; // Produto exatamente como vem na base
-
-async function atualizarPreco2() {
-  estado.preco2Pendente = false;
-  const s = estado.p2.seletores;
-  const where = clausulaWhere(null);
-  const e = (cond) => (where ? `${where} AND ${cond}` : `WHERE ${cond}`);
-
-  // produtos (padrão: o de maior RCD MAT)
-  const produtos = await consultar(`SELECT ${exprProdutoCorp} AS v, SUM(rcd_MAT0) AS r FROM fato ${where} GROUP BY 1`);
-  s.produto.opcoes = produtos.map((l) => l.v).sort((a, b) => String(a).localeCompare(String(b), 'pt-BR'));
-  let produto = estado.produtoCompartilhado;
-  if (!produto || !s.produto.opcoes.includes(produto)) {
-    const maior = produtos.reduce((m, l) => (!m || (l.r || 0) > (m.r || 0) ? l : m), null);
-    produto = maior ? maior.v : null;
-    estado.produtoCompartilhado = produto;
-  }
-  s.produto.valores = new Set(produto ? [produto] : []);
-  estado.p2.produtoUsado = produto;
-  if (!produto) {
-    s.produto.desenhar(); s.apres.opcoes = []; s.apres.desenhar();
-    estado.p2.dados = null;
-    $('kpis-p2').innerHTML = '';
-    $('p2-aviso').textContent = 'Nenhum produto com os filtros atuais.';
-    Object.values(estado.p2.graficos).forEach((g) => g.clear());
-    return;
-  }
-  $('p2-aviso').textContent = '';
-  const condProduto = `${exprProdutoCorp} = ${sqlTexto(produto)}`;
-
-  // apresentações do produto (todas definem as cores fixas)
-  const apres = await consultar(`SELECT DISTINCT d_apres AS v FROM fato ${e(condProduto)}`);
-  const todas = apres.map((l) => l.v).sort(ordemApresentacao);
-  s.apres.opcoes = todas;
-  for (const v of [...s.apres.valores]) if (!todas.includes(v)) s.apres.valores.delete(v);
-  s.produto.desenhar();
-  s.apres.desenhar();
-  const cores = coresPorApresentacao(todas);
-
-  const condApres = s.apres.valores.size
-    ? `d_apres IN (${[...s.apres.valores].map(sqlTexto).join(', ')})` : 'TRUE';
-  const whereSel = e(`${condProduto} AND ${condApres}`);
-
-  // KPIs do produto (mesmos cards da página Gráfico e Tabela)
-  atualizarKpis('MAT', e(condProduto), 'kpis-p2');
-
-  // valores mensais somados das apresentações selecionadas
-  const n = estado.meses.length;
-  let mensal = [];
-  if (n) {
-    const somas = estado.meses.map((_, i) =>
-      `SUM(rcd_m${i}) r${i}, SUM(und_m${i}) u${i}, SUM(rc_m${i}) c${i}, SUM(pf_m${i}) p${i}`).join(', ');
-    const [l] = await consultar(`SELECT ${somas} FROM fato ${whereSel}`);
-    mensal = estado.meses.map((mes, i) => ({ mes, rcd: l['r' + i], und: l['u' + i], rc: l['c' + i], pf: l['p' + i] }));
-  }
-  // MAT+1 mês a mês (ELs: meses 13–24; SKUs reais: sazonalidade do MAT × evolução)
-  let mensalProj = [];
-  if (n && elLigado()) {
-    const somasP = Array.from({ length: 12 }, (_, j) =>
-      `SUM(${exprMesP('rcd', j)}) r${j}, SUM(${exprMesP('und', j)}) u${j}, SUM(${exprMesP('rc', j)}) c${j}, SUM(${exprMesP('pf', j)}) p${j}`).join(', ');
-    const [lp] = await consultar(`SELECT ${somasP} FROM fato ${whereSel}`);
-    mensalProj = rotulosProjetados().map((mes, j) => ({ mes: mes + '*', rcd: lp['r' + j], und: lp['u' + j], rc: lp['c' + j], pf: lp['p' + j], proj: true }));
-  }
-
-  // MAT-4 … MAT por apresentação
-  const somasMat = [0, 1, 2, 3, 4].map((k) =>
-    `SUM(rcd_MAT${k}) r${k}, SUM(und_MAT${k}) u${k}, SUM(rc_MAT${k}) c${k}, SUM(pf_MAT${k}) p${k}`).join(', ');
-  const somaProj = elLigado() ? `, SUM(${exprMATP('rcd')}) rP, SUM(${exprMATP('und')}) uP, SUM(${exprMATP('rc')}) cP, SUM(${exprMATP('pf')}) pP` : '';
-  const porApres = await consultar(`SELECT d_apres AS apres, ${somasMat}${somaProj} FROM fato ${whereSel} GROUP BY 1`);
-  porApres.sort((a, b) => todas.indexOf(a.apres) - todas.indexOf(b.apres));
-
-  estado.p2.dados = { mensal, mensalProj, porApres, cores, apresUsadas: s.apres.valores.size ? [...s.apres.valores] : todas };
-  desenharPreco2();
+// colunas do período escolhido: atual, anterior (Evol.) e 4 anos antes (CAGR)
+function periodoDe(p) {
+  if (p === 'YTD0') return { atual: 'YTD0', ant: 'YTD1', base: 'YTD4', rot: 'YTD' };
+  const k = Number(p.slice(3));
+  return { atual: `MAT${k}`, ant: k < 4 ? `MAT${k + 1}` : null, base: k === 0 ? 'MAT4' : null, rot: k ? `MAT-${k}` : 'MAT' };
 }
+const somaPeriodo = (med, c) => (c ? `SUM(${med}_${c})` : 'NULL');
 
-// preço médio ponderado: valor ÷ unidades (vazio quando não há venda)
-const precoMedio = (valor, und) => (valido(valor) && valor !== 0 && und > 0 ? valor / und : null);
-const descontoCom = (rcd, pf) => (valido(rcd) && valido(pf) && pf !== 0 ? 1 - rcd / pf : null);
-
-function graficoP2(id) {
-  if (!estado.p2.graficos[id]) estado.p2.graficos[id] = echarts.init($(id));
-  return estado.p2.graficos[id];
+async function cardsPeriodo(per, where) {
+  const comVenda = `(COALESCE(rcd_${per.atual}, 0) <> 0 OR COALESCE(und_${per.atual}, 0) <> 0)`;
+  const [k] = await consultar(`SELECT
+      ${somaPeriodo('rcd', per.atual)} r0, ${somaPeriodo('rcd', per.ant)} r1, ${somaPeriodo('rcd', per.base)} r4,
+      ${somaPeriodo('und', per.atual)} u0, ${somaPeriodo('und', per.ant)} u1, ${somaPeriodo('und', per.base)} u4,
+      COUNT(DISTINCT d_corp) FILTER (WHERE ${comVenda}) corps,
+      COUNT(DISTINCT d_produto) FILTER (WHERE ${comVenda}) marcas,
+      COUNT(DISTINCT sku) FILTER (WHERE ${comVenda}) skus
+    FROM fato ${where}`);
+  const T = per.rot;
+  return [
+    ['kpi-rcd', `RCD ${T}`, abreviar(k.r0)],
+    ['kpi-rcd', `Evol. RCD ${T}`, percentual(evolucao(k.r0, k.r1))],
+    ['kpi-rcd', 'CAGR 5Y RCD', percentual(cagr(k.r0, k.r4))],
+    ['kpi-und', `UND ${T}`, abreviar(k.u0)],
+    ['kpi-und', `Evol. UND ${T}`, percentual(evolucao(k.u0, k.u1))],
+    ['kpi-und', 'CAGR 5Y UND', percentual(cagr(k.u0, k.u4))],
+    ['kpi-cont', '#Corporações', inteiro(k.corps)],
+    ['kpi-cont', '#Marcas', inteiro(k.marcas)],
+    ['kpi-cont', '#SKUs', inteiro(k.skus)],
+  ];
 }
-
-function desenharPreco2() {
-  const d = estado.p2.dados;
-  if (!d) return;
-  desenharMensalP2(d.mensal);
-  desenharMatsP2(d.porApres, d.cores);
-  // nota do Infoprice quando algum RC mostrado veio de lá
-  const { ini, fim } = estado.tempo;
-  const meses = Array.from({ length: Math.max(0, fim - ini + 1) }, (_, j) => ini + j);
-  const mesesMats = [0, 1, 2, 3, 4].flatMap((k) => indicesJanela('MAT', k));
-  const usou = d.apresUsadas.some((a) => temIP(a, meses)) || d.porApres.some((a) => temIP(a.apres, mesesMats));
-  $('p2-nota-ip').innerHTML = usou ? `${marcaIP(true)} ${NOTA_IP}.` : '';
-}
-
-function desenharMensalP2(mensal) {
-  if (!mensal.length) {
-    $('p2-mensal-card').hidden = true;
-    return;
-  }
-  $('p2-mensal-card').hidden = false;
-  const { ini, fim } = estado.tempo;
-  const apresUsadas = estado.p2.dados.apresUsadas;
-  const meses = [...mensal.slice(ini, fim + 1), ...(estado.p2.dados.mensalProj || [])].map((m, j) => {
-    const rcdU = precoMedio(m.rcd, m.und);
-    const rcU = precoMedio(m.rc, m.und);
-    const pfU = precoMedio(m.pf, m.und);
-    const dif = rcdU !== null && rcU !== null && rcU - rcdU > 0 ? rcU - rcdU : null;
-    const ip = !m.proj && apresUsadas.some((a) => temIP(a, [ini + j]));
-    return { mes: m.mes, proj: !!m.proj, rcdU, rcU, pfU, dif, ip, desc: rcdU !== null && pfU !== null ? 1 - rcdU / pfU : null };
-  });
-
-  // largura do gráfico: muitos meses => rolagem horizontal
-  const caixa = $('p2-mensal-rolagem');
-  const largura = Math.max(caixa.clientWidth, meses.length * LARGURA_MES + 120);
-  $('p2-mensal').style.width = largura + 'px';
-  requestAnimationFrame(() => { caixa.scrollLeft = 1e9; }); // abre nos meses mais recentes
-  const g = graficoP2('p2-mensal');
-  g.resize();
-  // barras ocupam até ~75% da altura; os pontos do desconto ficam numa faixa entre 80% e 92%
-  const descs = meses.map((m) => m.desc).filter(valido);
-  const lo = descs.length ? Math.min(...descs) : 0;
-  const hi = descs.length ? Math.max(...descs) : 1;
-  const faixa = Math.max(hi - lo, Math.abs(hi) * 0.05, 0.005);
-  const minDesc = lo - 0.80 * (faixa / 0.12);
-  const maxDesc = minDesc + faixa / 0.12;
-  g.setOption({
-    animation: false,
-    legend: { top: 4, left: 10, data: ['RCD/UND', 'Dif RC-RCD', 'Desc. Com.'], textStyle: { fontSize: 11 } },
-    tooltip: {
-      trigger: 'axis', axisPointer: { type: 'shadow' },
-      formatter: (ps) => {
-        const m = meses[ps[0].dataIndex];
-        return `<b>${m.mes}</b><br>RCD/UND: ${reais(m.rcdU)}<br>PF/UND: ${reais(m.pfU)}<br>RC/UND: ${reais(m.rcU)}${m.ip ? ' (Infoprice)' : ''}<br>Dif RC-RCD: ${reais(m.rcU !== null && m.rcdU !== null ? m.rcU - m.rcdU : null)}<br>Desc. Com.: ${percentual(m.desc)}`;
-      },
-    },
-    grid: { left: 60, right: 60, top: 44, bottom: 50 },
-    labelLayout: { hideOverlap: true },
-    xAxis: { type: 'category', data: meses.map((m) => m.mes), axisLabel: { rotate: 90, fontSize: 10, interval: 0 } },
-    yAxis: [
-      { type: 'value', axisLabel: { formatter: (v) => 'R$ ' + fmt0.format(v) }, max: (v) => v.max * 1.35 },
-      {
-        type: 'value', min: minDesc, max: maxDesc, splitLine: { show: false },
-        axisLabel: { formatter: (v) => (v < 0 ? '' : fmt1.format(v * 100) + '%') },
-      },
-    ],
-    series: [
-      {
-        name: 'RCD/UND', type: 'bar', stack: 'p2', barMaxWidth: 34, itemStyle: { color: COR_RCD_ESCURO },
-        // sem a parte de cima, o valor vai no topo do próprio RCD
-        data: meses.map((m) => ({ value: m.rcdU, label: { show: m.dif === null && m.rcdU !== null }, ...estiloProj(m.proj) })),
-        label: { position: 'top', fontSize: 9, color: '#2B2B2B', formatter: (p) => fmt1.format(p.value) },
-      },
-      {
-        name: 'Dif RC-RCD', type: 'bar', stack: 'p2', itemStyle: { color: COR_DIF_CLARO },
-        data: meses.map((m) => ({ value: m.dif, ...estiloProj(m.proj) })),
-        label: { show: true, position: 'top', fontSize: 9, color: '#2B2B2B', formatter: (p) => fmt1.format(meses[p.dataIndex].rcU) + (meses[p.dataIndex].ip ? ' IP' : '') },
-      },
-      {
-        name: 'Desc. Com.', type: 'scatter', yAxisIndex: 1, symbolSize: 9,
-        itemStyle: { color: COR_DESC, borderColor: '#9A7B10', borderWidth: 1 },
-        data: meses.map((m) => ({ value: m.desc, symbol: m.proj ? 'emptyCircle' : 'circle' })),
-        label: { show: true, position: 'top', fontSize: 9, color: '#7A5F00', formatter: (p) => percentual(p.value) },
-      },
-    ],
-  }, true);
-}
-
-function desenharMatsP2(porApres, cores) {
-  const rotulos = ['MAT-4', 'MAT-3', 'MAT-2', 'MAT-1', 'MAT'];
-  const ks = [4, 3, 2, 1, 0];
-  if (elLigado() && porApres.some((a) => 'rP' in a)) { rotulos.push('MAT+1*'); ks.push('P'); }
-  const calc = {
-    'p2-pf': (a, k) => precoMedio(a['p' + k], a['u' + k]),
-    'p2-rcd': (a, k) => precoMedio(a['r' + k], a['u' + k]),
-    'p2-rc': (a, k) => precoMedio(a['c' + k], a['u' + k]),
-    'p2-desc': (a, k) => descontoCom(precoMedio(a['r' + k], a['u' + k]), precoMedio(a['p' + k], a['u' + k])),
-  };
-  const selecionadas = Object.fromEntries(porApres.map((a) => [a.apres, !estado.p2.ocultas.has(a.apres)]));
-  for (const id of Object.keys(calc)) {
-    const ehPct = id === 'p2-desc';
-    const fmt = (v) => (ehPct ? percentual(v) : fmt2.format(v));
-    const g = graficoP2(id);
-    g.setOption({
-      animation: false,
-      legend: { show: false, data: porApres.map((a) => a.apres), selected: selecionadas },
-      tooltip: { trigger: 'item', formatter: (p) => `${escaparHtml(p.seriesName)}<br>${p.name}: <b>${ehPct ? percentual(p.value) : reais(p.value)}</b>` },
-      grid: { left: 52, right: 14, top: 22, bottom: 26 },
-      labelLayout: { hideOverlap: true },
-      xAxis: { type: 'category', data: rotulos, axisLabel: { fontSize: 10 } },
-      yAxis: {
-        type: 'value', scale: true,
-        axisLabel: { fontSize: 10, formatter: (v) => (ehPct ? fmt0.format(v * 100) + '%' : fmt0.format(v)) },
-      },
-      series: porApres.map((a) => ({
-        name: a.apres, type: 'line', step: 'middle', connectNulls: false,
-        symbol: 'rect', symbolSize: 7,
-        itemStyle: { color: cores[a.apres] },
-        lineStyle: { type: 'dotted', width: 2, color: cores[a.apres] },
-        data: ks.map((k) => ({ value: calc[id](a, k), ip: id === 'p2-rc' && temIP(a.apres, indicesJanela('MAT', k)) })),
-        label: { show: true, position: 'top', fontSize: 9, color: cores[a.apres], formatter: (p) => fmt(p.value) + (p.data.ip ? ' IP' : '') },
-      })),
-    }, true);
-    g.resize();
-  }
-  // legenda compartilhada (clique oculta/mostra a apresentação nos quatro gráficos)
-  $('p2-legenda').innerHTML = porApres.map((a, i) =>
-    `<span class="p2-leg-item${estado.p2.ocultas.has(a.apres) ? ' oculta' : ''}" data-i="${i}" title="${escaparHtml(a.apres)}">
-      <span class="leg-cor" style="background:${cores[a.apres]}"></span><span class="leg-nome">${escaparHtml(a.apres)}</span></span>`).join('');
-  $('p2-legenda')._apres = porApres.map((a) => a.apres);
-}
-
-$('p2-legenda').addEventListener('click', (e) => {
-  const item = e.target.closest('.p2-leg-item');
-  if (!item) return;
-  const nome = $('p2-legenda')._apres[Number(item.dataset.i)];
-  if (estado.p2.ocultas.has(nome)) estado.p2.ocultas.delete(nome); else estado.p2.ocultas.add(nome);
-  item.classList.toggle('oculta', estado.p2.ocultas.has(nome));
-  for (const id of ['p2-pf', 'p2-rcd', 'p2-rc', 'p2-desc']) {
-    estado.p2.graficos[id].dispatchAction({ type: 'legendToggleSelect', name: nome });
-  }
-});
-
-// alças do período (iguais nas abas Preço 2 e 3): a inicial nunca passa a final
-for (const pre of ABAS_TEMPO) {
-  for (const lado of ['ini', 'fim']) {
-    $(`${pre}-${lado}`).addEventListener('input', (e) => {
-      const v = Number(e.target.value);
-      if (lado === 'ini') estado.tempo = { ini: Math.min(v, estado.tempo.fim), fim: estado.tempo.fim };
-      else estado.tempo = { ini: estado.tempo.ini, fim: Math.max(v, estado.tempo.ini) };
-      atualizarRotulosTempo();
-      if (pre === 'p2' && estado.p2.dados) desenharMensalP2(estado.p2.dados.mensal);
-      if (pre === 'p3') desenharPreco3();
-    });
-  }
-}
-
-window.addEventListener('resize', () => {
-  if (estado.pagina === 'preco2') desenharPreco2();
-});
-
-// =====================================================================
-// Aba Preço 3: preço médio mensal e market share por apresentação
-// =====================================================================
-const MEDIDAS_P3_PRECO = {
-  rc: { rotulo: 'RC/UND', pct: false, calc: (m) => precoMedio(m.c, m.u) },
-  rcd: { rotulo: 'RCD/UND', pct: false, calc: (m) => precoMedio(m.r, m.u) },
-  pf: { rotulo: 'PF/UND', pct: false, calc: (m) => precoMedio(m.p, m.u) },
-  desc: { rotulo: 'Desc. Com.', pct: true, calc: (m) => descontoCom(precoMedio(m.r, m.u), precoMedio(m.p, m.u)) },
-  margem: {
-    rotulo: 'Margem PDV', pct: true,
-    calc: (m) => { const rcd = precoMedio(m.r, m.u); const rc = precoMedio(m.c, m.u); return rcd !== null && rc ? 1 - rcd / rc : null; },
-  },
-  mkup: {
-    rotulo: 'MKUP DIST', pct: true,
-    calc: (m) => { const rcd = precoMedio(m.r, m.u); const rc = precoMedio(m.c, m.u); return rc !== null && rcd ? rc / rcd - 1 : null; },
-  },
-};
-const MEDIDAS_P3_SHARE = { u: 'Unidades', r: 'RCD', c: 'RCON', p: 'RPF' };
-
-estado.p3 = { seletores: {}, graficos: {}, ocultas: new Set(), produtoUsado: null, dados: null };
-
-function prepararPreco3() {
-  estado.p3.seletores.produto = criarSeletorPreco('dd-p3-produto', {
-    unico: true, vazio: '(escolha)',
-    aoMudar: () => {
-      estado.produtoCompartilhado = [...estado.p3.seletores.produto.valores][0] || null;
-      atualizarPreco3();
-    },
-  });
-  estado.p3.ocultas = new Set();
-  estado.preco3Pendente = true;
-}
-
-// produtos que passam pelos filtros; o escolhido é o compartilhado (padrão: maior RCD MAT)
-async function escolherProduto(seletor, where) {
-  const produtos = await consultar(`SELECT ${exprProdutoCorp} AS v, SUM(rcd_MAT0) AS r FROM fato ${where} GROUP BY 1`);
-  seletor.opcoes = produtos.map((l) => l.v).sort((a, b) => String(a).localeCompare(String(b), 'pt-BR'));
-  let produto = estado.produtoCompartilhado;
-  if (!produto || !seletor.opcoes.includes(produto)) {
-    const maior = produtos.reduce((m, l) => (!m || (l.r || 0) > (m.r || 0) ? l : m), null);
-    produto = maior ? maior.v : null;
-    estado.produtoCompartilhado = produto;
-  }
-  seletor.valores = new Set(produto ? [produto] : []);
-  seletor.desenhar();
-  return produto;
-}
-
-async function atualizarPreco3() {
-  estado.preco3Pendente = false;
-  const where = clausulaWhere(null);
-  const e = (cond) => (where ? `${where} AND ${cond}` : `WHERE ${cond}`);
-  const produto = await escolherProduto(estado.p3.seletores.produto, where);
-  estado.p3.produtoUsado = produto;
-  if (!produto) {
-    estado.p3.dados = null;
-    $('kpis-p3').innerHTML = '';
-    $('p3-legenda').innerHTML = '';
-    $('p3-aviso').textContent = 'Nenhum produto com os filtros atuais.';
-    Object.values(estado.p3.graficos).forEach((g) => g.clear());
-    return;
-  }
-  $('p3-aviso').textContent = estado.meses.length ? '' : 'A base não tem colunas mensais (ex.: "ago-21"), então os gráficos mensais ficam vazios.';
-  const condProduto = `${exprProdutoCorp} = ${sqlTexto(produto)}`;
-  atualizarKpis('MAT', e(condProduto), 'kpis-p3');
-
-  const somas = estado.meses.map((_, i) =>
-    `SUM(rcd_m${i}) r${i}, SUM(und_m${i}) u${i}, SUM(rc_m${i}) c${i}, SUM(pf_m${i}) p${i}`).join(', ');
-  const linhas = await consultar(`SELECT d_apres AS apres${somas ? ', ' + somas : ''} FROM fato ${e(condProduto)} GROUP BY 1`);
-  linhas.sort((a, b) => ordemApresentacao(a.apres, b.apres));
-  const cores = coresPorApresentacao(linhas.map((l) => l.apres));
-  // por apresentação: lista de meses com r (RCD), u (UND), c (RCON), p (RPF)
-  // MAT+1 mês a mês, por apresentação
-  let proj = {};
-  if (estado.meses.length && elLigado()) {
-    const somasP = Array.from({ length: 12 }, (_, j) =>
-      `SUM(${exprMesP('rcd', j)}) r${j}, SUM(${exprMesP('und', j)}) u${j}, SUM(${exprMesP('rc', j)}) c${j}, SUM(${exprMesP('pf', j)}) p${j}`).join(', ');
-    const lp = await consultar(`SELECT d_apres AS apres, ${somasP} FROM fato ${e(condProduto)} GROUP BY 1`);
-    proj = Object.fromEntries(lp.map((l) => [l.apres, Array.from({ length: 12 }, (_, j) => ({ r: l['r' + j], u: l['u' + j], c: l['c' + j], p: l['p' + j] }))]));
-  }
-  const series = linhas.map((l) => ({
-    apres: l.apres,
-    meses: estado.meses.map((_, i) => ({ r: l['r' + i], u: l['u' + i], c: l['c' + i], p: l['p' + i] })),
-    proj: proj[l.apres] || [],
-  }));
-  estado.p3.dados = { series, cores };
-  desenharPreco3();
-}
-
-function graficoP3(id) {
-  if (!estado.p3.graficos[id]) estado.p3.graficos[id] = echarts.init($(id));
-  return estado.p3.graficos[id];
-}
-
-// rótulos de uma linha só no início, no fim, no pico e no vale (ignorando meses vazios)
-function pontosChaveComVazios(valores) {
-  const validos = valores.map((v, i) => [v, i]).filter(([v]) => valido(v));
-  if (!validos.length) return new Set();
-  let max = validos[0], min = validos[0];
-  for (const p of validos) { if (p[0] > max[0]) max = p; if (p[0] < min[0]) min = p; }
-  return new Set([validos[0][1], validos[validos.length - 1][1], max[1], min[1]]);
-}
-
-function desenharPreco3() {
-  const d = estado.p3.dados;
-  if (!d || !estado.meses.length || estado.pagina !== 'preco3') return;
-  const { ini, fim } = estado.tempo;
-  const nReal = fim - ini + 1;
-  const comProj = d.series.some((s) => s.proj.length);
-  const rotulosX = [...estado.meses.slice(ini, fim + 1), ...(comProj ? rotulosProjetados().map((r) => r + '*') : [])];
-  const mesesDe = (s) => [...s.meses.slice(ini, fim + 1), ...(comProj ? s.proj : [])];
-  const medida1 = MEDIDAS_P3_PRECO[$('p3-medida1').value];
-  const campo2 = $('p3-medida2').value;
-  $('p3-titulo1').textContent = `Preço Médio ${medida1.rotulo}`;
-  $('p3-titulo2').textContent = `Market Share ${MEDIDAS_P3_SHARE[campo2]}`;
-
-  // mesma largura nos dois gráficos (meses alinhados); muitos meses => rolagem horizontal
-  const largura = Math.max($('p3-rolagem1').clientWidth, rotulosX.length * LARGURA_MES + 130);
-  $('p3-g1').style.width = largura + 'px';
-  $('p3-g2').style.width = largura + 'px';
-  // com rolagem, os gráficos abrem nos meses mais recentes (onde estão as ELs e o MAT+1)
-  requestAnimationFrame(() => { $('p3-rolagem1').scrollLeft = 1e9; $('p3-rolagem2').scrollLeft = 1e9; });
-  const selecionadas = Object.fromEntries(d.series.map((s) => [s.apres, !estado.p3.ocultas.has(s.apres)]));
-  const eixoX = { type: 'category', data: rotulosX, axisLabel: { rotate: 90, fontSize: 10, interval: 0 } };
-  const fmtValor = (v) => (medida1.pct ? percentual(v) : fmt2.format(v));
-  // medidas que dependem do RC recebem a marca "IP" nos meses corrigidos
-  const usaRC = ['rc', 'margem', 'mkup'].includes($('p3-medida1').value);
-  const meses3 = Array.from({ length: fim - ini + 1 }, (_, j) => ini + j);
-  $('p3-nota-ip').innerHTML = usaRC && d.series.some((s) => temIP(s.apres, meses3)) ? `${marcaIP(true)} ${NOTA_IP}.` : '';
-
-  // ----- Gráfico 01: preço médio mensal por apresentação -----
-  const g1 = graficoP3('p3-g1');
-  g1.resize();
-  g1.setOption({
-    animation: false,
-    legend: { show: false, data: d.series.map((s) => s.apres), selected: selecionadas },
-    tooltip: {
-      trigger: 'item',
-      formatter: (p) => `${escaparHtml(p.seriesName)}<br>${p.name}: <b>${medida1.pct ? percentual(p.value) : reais(p.value)}</b>${p.data.ip ? ' (RC Infoprice)' : ''}`,
-    },
-    grid: { left: 64, right: 24, top: 24, bottom: 50 },
-    labelLayout: { hideOverlap: true, moveOverlap: 'shiftY' },
-    xAxis: eixoX,
-    yAxis: {
-      type: 'value', scale: true,
-      axisLabel: { formatter: (v) => (medida1.pct ? fmt0.format(v * 100) + '%' : 'R$ ' + fmt0.format(v)) },
-    },
-    series: d.series.flatMap((s) => {
-      const valores = mesesDe(s).map(medida1.calc);
-      const valoresReais = valores.map((v, i) => (i < nReal ? v : null));
-      const chave = pontosChaveComVazios(valoresReais);
-      const rotulo = { position: 'top', fontSize: 10, color: d.cores[s.apres], fontWeight: 'bold', formatter: (p) => fmtValor(p.value) + (p.data.ip ? ' IP' : '') };
-      const linhas = [{
-        name: s.apres, type: 'line', connectNulls: false, symbolSize: 5,
-        itemStyle: { color: d.cores[s.apres] }, lineStyle: { width: 2 },
-        data: valoresReais.map((v, i) => ({ value: v, label: { show: chave.has(i) }, ip: usaRC && valido(v) && temIP(s.apres, [ini + i]) })),
-        label: rotulo,
-      }];
-      // MAT+1: mesma cor, linha tracejada (mesmo nome = some junto na legenda)
-      if (comProj) {
-        const ultimo = valores.length - 1;
-        linhas.push({
-          name: s.apres, type: 'line', connectNulls: false, symbol: 'emptyCircle', symbolSize: 5,
-          itemStyle: { color: d.cores[s.apres] }, lineStyle: { width: 2, type: 'dashed' },
-          data: valores.map((v, i) => ({ value: i >= nReal - 1 ? v : null, label: { show: i === ultimo }, ip: false })),
-          label: rotulo,
-        });
-      }
-      return linhas;
-    }),
-  }, true);
-
-  // ----- Gráfico 02: participação de cada apresentação no total do produto (100%) -----
-  const valoresMes = d.series.map((s) => mesesDe(s).map((m) => (valido(m[campo2]) ? m[campo2] : 0)));
-  const totais = rotulosX.map((_, i) => valoresMes.reduce((t, v) => t + v[i], 0));
-  const g2 = graficoP3('p3-g2');
-  g2.resize();
-  g2.setOption({
-    animation: false,
-    legend: { show: false, data: d.series.map((s) => s.apres), selected: selecionadas },
-    tooltip: {
-      trigger: 'item',
-      formatter: (p) => `${escaparHtml(p.seriesName)}<br>${p.name}: <b>${percentual(p.value / 100)}</b> (${inteiro(valoresMes[p.seriesIndex][p.dataIndex])})`,
-    },
-    grid: { left: 64, right: 24, top: 24, bottom: 50 },
-    xAxis: eixoX,
-    yAxis: { type: 'value', max: 100, axisLabel: { formatter: (v) => v + '%' } },
-    series: d.series.map((s, si) => ({
-      name: s.apres, type: 'bar', stack: 'share', barMaxWidth: 40,
-      itemStyle: { color: d.cores[s.apres] },
-      data: valoresMes[si].map((v, i) => {
-        const share = totais[i] > 0 ? (v / totais[i]) * 100 : null;
-        return { value: share, label: { show: share !== null && share > 8 }, ...estiloProj(i >= nReal) };
-      }),
-      label: { position: 'inside', fontSize: 9, color: corTexto(d.cores[s.apres]), formatter: (p) => fmt1.format(p.value) + '%' },
-    })),
-  }, true);
-
-  // ----- legenda única (clique oculta/mostra a apresentação nos dois gráficos) -----
-  $('p3-legenda').innerHTML = d.series.map((s, i) =>
-    `<div class="leg-item${estado.p3.ocultas.has(s.apres) ? ' oculta' : ''}" data-i="${i}" title="${escaparHtml(s.apres)}">
-      <span class="leg-cor" style="background:${d.cores[s.apres]}"></span><span class="leg-nome">${escaparHtml(s.apres)}</span></div>`).join('');
-}
-
-$('p3-legenda').addEventListener('click', (e) => {
-  const item = e.target.closest('.leg-item');
-  if (!item || !estado.p3.dados) return;
-  const nome = estado.p3.dados.series[Number(item.dataset.i)].apres;
-  if (estado.p3.ocultas.has(nome)) estado.p3.ocultas.delete(nome); else estado.p3.ocultas.add(nome);
-  item.classList.toggle('oculta', estado.p3.ocultas.has(nome));
-  for (const g of Object.values(estado.p3.graficos)) g.dispatchAction({ type: 'legendToggleSelect', name: nome });
-});
-['p3-medida1', 'p3-medida2'].forEach((id) => $(id).addEventListener('change', desenharPreco3));
-window.addEventListener('resize', () => { if (estado.pagina === 'preco3') desenharPreco3(); });
+const htmlCards = (cards) => cards.map(([cls, rotulo, valor]) =>
+  `<div class="kpi ${cls}"><div class="kpi-rotulo">${rotulo}</div><div class="kpi-valor">${valor}</div></div>`).join('');
 
 // =====================================================================
 // Correção de preço com Infoprice
 // Os arquivos são lidos só neste navegador; nada é enviado ou salvo no site.
 // =====================================================================
-const NOTA_IP = 'RC corrigido com Infoprice (média semanal → mensal) nos meses disponíveis; demais meses: base RM';
 const SEM_CORRESPONDENCIA = '— Sem correspondência —';
 const CHAVE_DEPARA = 'dashboard-farma:depara-infoprice';
 const CONFIANCA_BAIXA = 70; // abaixo disso a sugestão fica amarela
@@ -2881,7 +1918,7 @@ function precosMensais(porColuna) {
 async function carregarCandidatos() {
   const linhas = await consultar(`SELECT d_apres AS apres, any_value(d_produto) AS produto, any_value(d_molecula) AS molecula,
       any_value(d_conc) AS conc, any_value(qtdnum) AS qtdnum, any_value(d_lab) AS lab, any_value(d_corp) AS corp
-    FROM fato WHERE NOT is_el GROUP BY 1`);
+    FROM fato GROUP BY 1`);
   estado.ip.candidatos = linhas.map((c) => {
     const conc = lerConcentracao(c.conc);
     return {
@@ -3003,18 +2040,9 @@ async function aplicarInfoprice() {
     }
   }
   // todas as páginas recalculam com o RC novo
-  estado.analisePendente = estado.portPendente = estado.paretoPendente = estado.lancPendente = estado.lmapaPendente = estado.precoPendente = estado.preco2Pendente = estado.preco3Pendente = true;
+  estado.analisePendente = estado.portPendente = estado.lancPendente = estado.lmapaPendente = true;
   desenharResumoIP();
 }
-
-// ----- marcação "IP" nas páginas de preço -----
-function ipAtivo() { return estado.ip.aplicado && estado.ip.corrigidos.size > 0; }
-function temIP(apres, indices) {
-  if (!ipAtivo()) return false;
-  const s = estado.ip.corrigidos.get(apres);
-  return !!s && indices.some((i) => s.has(i));
-}
-const marcaIP = (sim) => (sim ? '<sup class="ip">IP</sup>' : '');
 
 // ----- tela -----
 function desenharSecaoIP() {
@@ -3149,722 +2177,8 @@ $('ip-importar').addEventListener('change', async (e) => {
 });
 
 // =====================================================================
-// Integração com as ELs (Estudos de Lançamento) e projeção MAT+1
-// As ELs vêm do el.js (window.estudosEL); aqui viram SKUs virtuais na base.
-// =====================================================================
-const CHAVE_CHAVE_EL = 'dashboard-farma:incluir-els';
-const HACHURA = { symbol: 'rect', dashArrayX: [1, 0], dashArrayY: [3, 4], rotation: -Math.PI / 4, color: 'rgba(255,255,255,0.6)' };
-const elLigado = () => !!estado.elAtivo;
-try { estado.elAtivo = localStorage.getItem(CHAVE_CHAVE_EL) === '1'; } catch { estado.elAtivo = false; }
-estado.sugestaoProj = { und: null, rs: null };
-
-// evolução usada no MAT+1 (fração): a digitada na aba EL ou, se vazia, a sugerida
-function evolucaoProj() {
-  const p = (window.estudosEL && window.estudosEL.projecao()) || {};
-  const pega = (digitado, sugerido) => (valido(digitado) ? digitado / 100 : valido(sugerido) ? sugerido : 0);
-  return { und: pega(p.und, estado.sugestaoProj.und), rs: pega(p.rs, estado.sugestaoProj.rs) };
-}
-// MAT+1: SKUs da EL têm valor próprio; SKUs reais = MAT-0 × (1 + evolução)
-function exprMATP(med) {
-  const e = evolucaoProj();
-  const f = 1 + (med === 'und' || med === 'dos' ? e.und : e.rs);
-  return `COALESCE(${med}_MATP, ${med}_MAT0 * ${f})`;
-}
-// mês j do MAT+1: segue a sazonalidade do mesmo mês do MAT-0
-function exprMesP(med, j) {
-  const e = evolucaoProj();
-  const f = 1 + (med === 'und' ? e.und : e.rs);
-  const janela = indicesJanela('MAT', 0);
-  const base = janela[j];
-  return base === undefined ? `${med}_p${j}` : `COALESCE(${med}_p${j}, ${med}_m${base} * ${f})`;
-}
-function colExpr(med, c) {
-  if (c === 'MATP') return exprMATP(med);
-  const m = /^p(\d+)$/.exec(c);
-  if (m) return exprMesP(med, Number(m[1]));
-  return `${med}_${c}`;
-}
-// rótulos dos 12 meses seguintes ao último mês da base (ex.: set-26 … ago-27)
-function rotulosProjetados() {
-  const meses = estado.mesesObj || [];
-  if (!meses.length) return [];
-  const u = meses[meses.length - 1];
-  return Array.from({ length: 12 }, (_, j) => {
-    const idx = u.ano * 12 + u.mes - 1 + j + 1;
-    return `${NOME_MES[idx % 12]}-${String(Math.floor(idx / 12)).slice(2)}`;
-  });
-}
-
-// --------- SKUs virtuais das ELs ---------
-const sqlNum = (v) => (valido(v) ? String(v) : 'NULL');
-const vazioSe = (v) => (v === undefined || v === null || String(v).trim() === '' ? '(vazio)' : String(v).trim());
-function apresentacaoEL(el) {
-  const c = el.classif || {};
-  return `${(c.produto || el.info.produto || 'EL').trim()} ${(el.info.padraoSku || '').trim()} (EL)`.replace(/\s+/g, ' ');
-}
-
-// EL: mesmo formato "Marca (SGL)" do Produto da base (sem repetir a sigla)
-function produtoComSigla(produto, sigla) {
-  const sg = String(sigla || '').trim();
-  if (!sg || sg === '-' || produto === '(vazio)' || produto.toUpperCase().endsWith(`(${sg.toUpperCase()})`)) return produto;
-  return `${produto} (${sg})`;
-}
-
-async function reconstruirEL() {
-  if (!estado.conn) return;
-  await estado.conn.query('DELETE FROM fato WHERE is_el');
-  const lista = (window.estudosEL && window.estudosEL.lista()) || [];
-  if (!elLigado() || !lista.length || !(estado.mesesObj || []).length) return;
-  const janela = indicesJanela('MAT', 0);   // Mês 1..12 da EL = meses do MAT atual
-  const ytd = new Set(indicesJanela('YTD', 0));
-  const medidas = [['und', 'un'], ['pf', 'pf'], ['rcd', 'ppp'], ['rc', 'cpp']]; // coluna da base <- coluna da Demanda (k)
-  const colunas = ['rid', ...DIMENSOES.map((d) => `d_${d.key}`), 'sigla', 'sku', 'qtdnum', 'is_el', 'el_sempre', 'el_id'];
-  const medCols = [];
-  for (const [m] of medidas) {
-    for (const i of janela) medCols.push(`${m}_m${i}`);
-    medCols.push(`${m}_MAT0`, `${m}_YTD0`, `${m}_MATP`);
-    for (let j = 0; j < 12; j++) medCols.push(`${m}_p${j}`);
-  }
-  medCols.push('dos_MAT0', 'dos_YTD0', 'dos_MATP');
-  const linhas = lista.map((el, n) => {
-    const c = el.classif || {};
-    const dims = DIMENSOES.map((d) => sqlTexto(d.key === 'apres' ? apresentacaoEL(el)
-      : d.key === 'produto' ? produtoComSigla(vazioSe(c.produto || el.info.produto), c.sigla) : vazioSe(c[d.key])));
-    const qtdnum = valido(c.qtdnum) ? c.qtdnum : null;
-    const valores = [];
-    const tot = {};
-    for (const [m, campoEL] of medidas) {
-      const dem = window.estudosEL.demanda(el); // PF, PPP e CPP = UN × preço, como na aba EL
-      const mes = (k) => { const v = dem[k] ? dem[k][campoEL] : null; return valido(v) ? v * 1000 : null; };
-      let mat = 0, ano = 0, prox = 0;
-      janela.forEach((i, k) => { const v = mes(k); valores.push(sqlNum(v)); mat += v || 0; if (ytd.has(i)) ano += v || 0; });
-      for (let k = 12; k < 24; k++) prox += mes(k) || 0;
-      valores.push(String(mat), String(ano), String(prox));
-      for (let j = 0; j < 12; j++) valores.push(String(mes(12 + j) || 0));
-      tot[m] = { mat, ano, prox };
-    }
-    const dos = (v) => (qtdnum !== null ? String(v * qtdnum) : 'NULL');
-    valores.push(dos(tot.und.mat), dos(tot.und.ano), dos(tot.und.prox));
-    const sempre = el.sempre !== false;
-    return `(${[1e9 + n, ...dims, sqlTexto(vazioSe(c.sigla)), sqlTexto('EL:' + el.id), sqlNum(qtdnum), 'TRUE', sempre ? 'TRUE' : 'FALSE', sqlTexto(el.id), ...valores].join(', ')})`;
-  });
-  await estado.conn.query(`INSERT INTO fato (${[...colunas, ...medCols].join(', ')}) VALUES ${linhas.join(', ')}`);
-}
-
-// evolução MAT-0 vs MAT-1 do mercado filtrado (só SKUs reais), sugerida para o MAT+1
-async function calcularSugestaoProj() {
-  if (!estado.conn) return;
-  const where = clausulaWhere(null);
-  const [s] = await consultar(`SELECT SUM(und_MAT0) u0, SUM(und_MAT1) u1, SUM(rcd_MAT0) r0, SUM(rcd_MAT1) r1
-    FROM fato ${where ? where + ' AND NOT is_el' : 'WHERE NOT is_el'}`);
-  estado.sugestaoProj = { und: evolucao(s.u0, s.u1), rs: evolucao(s.r0, s.r1) };
-  window.dispatchEvent(new Event('sugestao-proj'));
-}
-
-// tudo que mostra dados recalcula
-async function aposMudancaEL(reconstruir) {
-  if (!estado.conn) return;
-  if (reconstruir) await reconstruirEL();
-  estado.analisePendente = estado.portPendente = estado.paretoPendente = estado.lancPendente = estado.lmapaPendente = estado.precoPendente = estado.preco2Pendente = estado.preco3Pendente = true;
-  await atualizarTudo();
-}
-
-// API para a aba EL (el.js)
-window.painelEL = {
-  baseCarregada: () => !!estado.conn,
-  // valores existentes na base para cada campo da classificação
-  async valores(chave) {
-    if (!estado.conn) return [];
-    estado.cacheValoresEL = estado.cacheValoresEL || {};
-    if (estado.cacheValoresEL[chave]) return estado.cacheValoresEL[chave];
-    const expr = chave === 'sigla' ? 'sigla' : chave === 'qtdnum' ? 'qtdnum' : `d_${chave}`;
-    const linhas = await consultar(`SELECT DISTINCT ${expr} AS v FROM fato WHERE NOT is_el AND ${expr} IS NOT NULL ORDER BY 1`);
-    const lista = linhas.map((l) => (chave === 'qtdnum' ? fmt0.format(l.v) : l.v)).filter((v) => v !== '(vazio)' && v !== '(não informado)');
-    estado.cacheValoresEL[chave] = lista;
-    return lista;
-  },
-  // classificação mais comum de um produto que já existe na base
-  async classificacaoDoProduto(produto) {
-    if (!estado.conn || !produto) return null;
-    const cols = DIMENSOES.map((d) => `mode(d_${d.key}) AS ${d.key}`).join(', ');
-    const [l] = await consultar(`SELECT count(*) AS n, ${cols}, mode(sigla) AS sigla FROM fato
-      WHERE NOT is_el AND (lower(d_produto) = lower(${sqlTexto(produto)})
-        OR lower(regexp_replace(d_produto, '\\s*\\([^()]*\\)$', '')) = lower(${sqlTexto(produto)}))`);
-    return l && l.n ? l : null;
-  },
-  sugestao: () => estado.sugestaoProj,
-  // unidades do mercado filtrado (só SKUs reais): MAT atual e MAT+1 projetado
-  async mercadoUN() {
-    if (!estado.conn) return null;
-    const where = clausulaWhere(null);
-    const [m] = await consultar(`SELECT SUM(und_MAT0) a1, SUM(und_MAT0 * ${1 + evolucaoProj().und}) a2
-      FROM fato ${where ? where + ' AND NOT is_el' : 'WHERE NOT is_el'}`);
-    return m;
-  },
-  periodo: () => {
-    const j = indicesJanela('MAT', 0);
-    const proj = rotulosProjetados();
-    return j.length ? { ini: estado.meses[j[0]], fim: estado.meses[j[j.length - 1]], projIni: proj[0], projFim: proj[11] } : null;
-  },
-  ligado: elLigado,
-};
-
-// interruptor global "Incluir ELs e MAT+1"
-$('chave-el').checked = elLigado();
-$('chave-el').addEventListener('change', async (e) => {
-  estado.elAtivo = e.target.checked;
-  try { localStorage.setItem(CHAVE_CHAVE_EL, estado.elAtivo ? '1' : '0'); } catch { /* sem armazenamento */ }
-  document.body.classList.toggle('com-el', estado.elAtivo);
-  await aposMudancaEL(true);
-  window.dispatchEvent(new Event('chave-el'));
-});
-document.body.classList.toggle('com-el', elLigado());
-
-// edições na aba EL: reconstrói os SKUs virtuais (com uma pequena espera enquanto digita)
-let esperaEL = null;
-window.addEventListener('els-alteradas', () => {
-  estado.promessaEL = aposMudancaEL(true).finally(() => { estado.promessaEL = null; });
-});
-window.addEventListener('projecao-alterada', () => {
-  clearTimeout(esperaEL);
-  esperaEL = setTimeout(() => aposMudancaEL(false), 300);
-});
-
-// barras/pontos de meses projetados (MAT+1): mais claros e hachurados
-function estiloProj(projetado) {
-  return projetado ? { itemStyle: { opacity: 0.55, decal: HACHURA } } : {};
-}
-
-// =====================================================================
-// Pareto: itens ordenados do maior para o menor, % acumulado e classes
-// A (até 80%), B (80–95%) e C (acima de 95%). Respeita os filtros e as ELs.
-// =====================================================================
-const MEDIDAS_PARETO = { rcd: 'RCD', und: 'UND', rc: 'RCON', pf: 'RPF' };
-const COR_CLASSE = { A: '#6B76A6', B: '#A58BDB', C: '#D3D3D3' };
-const COR_OUTROS_PARETO = '#5A5A5A';
-const LARGURA_BARRA_PARETO = 42; // px por barra; acima da largura do card, rolagem horizontal
-estado.par = {
-  dimsGrafico: [], dimsTabela: [], expandidos: new Set(), selecao: new Map(),
-  ordem: { col: 'r0', desc: true }, exib: { topN: null, outros: false, auto80: false },
-  grafico: null, tabela: null, linhas: [], drillCaminho: [],
-};
-estado.paretoPendente = true;
-
-// classe pelo % acumulado ANTES do item: o item que cruza 80% ainda é A (o mesmo do "Aglutinar 80%")
-const classePareto = (antes) => (antes < 0.8 ? 'A' : antes < 0.95 ? 'B' : 'C');
-
-function prepararPareto() {
-  const P = estado.par;
-  const tem = (k) => estado.dims.some((d) => d.key === k);
-  const padrao = tem('produto') ? ['produto'] : estado.dims.slice(0, 1).map((d) => d.key);
-  P.dimsGrafico = [...padrao];
-  P.dimsTabela = [...padrao];
-  P.expandidos = new Set();
-  P.selecao = new Map();
-  const base = estado.dims.map((d) => d.key);
-  montarSuspenso('dd-grafico-par', P.dimsGrafico, base, () => { limparSelecaoPareto(false); atualizarGraficoPareto(); });
-  montarSuspenso('dd-tabela-par', P.dimsTabela, base, () => {
-    P.expandidos = new Set();
-    const tinhaDrill = P.drillCaminho.length > 0;
-    P.drillCaminho = [];
-    limparSelecaoPareto(false);
-    atualizarTabelaPareto();
-    if (tinhaDrill) { atualizarKpisPareto(); atualizarGraficoPareto(); }
-  });
-  P.ordem = { col: colunaMedidaPareto(), desc: true };
-}
-
-// coluna da tabela que tem o valor da Medida escolhida
-const colunaMedidaPareto = () => ({ rcd: 'r0', und: 'u0' }[$('par-medida').value] || 'v');
-
-// colunas do período escolhido: atual, anterior (Evol.) e 4 anos antes (CAGR)
-const periodoPareto = () => periodoDe($('par-periodo').value);
-function periodoDe(p) {
-  if (p === 'MATP') return { atual: 'MATP', ant: 'MAT0', base: 'MAT3', rot: 'MAT+1' };
-  if (p === 'YTD0') return { atual: 'YTD0', ant: 'YTD1', base: 'YTD4', rot: 'YTD' };
-  const k = Number(p.slice(3));
-  return { atual: `MAT${k}`, ant: k < 4 ? `MAT${k + 1}` : null, base: k === 0 ? 'MAT4' : null, rot: k ? `MAT-${k}` : 'MAT' };
-}
-const somaPeriodo = (med, c) => (c ? `SUM(${colExpr(med, c)})` : 'NULL');
-
-// Filtros + linhas/barras clicadas (só nesta página)
-function whereParetoSel() {
-  const base = whereParetoDrill();
-  if (!estado.par.selecao.size) return base;
-  const sel = '(' + [...estado.par.selecao.values()].join(' OR ') + ')';
-  return base ? `${base} AND ${sel}` : `WHERE ${sel}`;
-}
-// filtros + linha em que se entrou no drill (vale para o gráfico também)
-function whereParetoDrill() {
-  const base = clausulaWhere(null);
-  const pilha = estado.par.drillCaminho || [];
-  if (!pilha.length) return base;
-  const cond = pilha[pilha.length - 1].cond;
-  return base ? `${base} AND ${cond}` : `WHERE ${cond}`;
-}
-
-async function atualizarPareto() {
-  estado.paretoPendente = false;
-  // MAT+1 só existe com o interruptor ligado
-  const opcaoP = $('par-periodo').querySelector('option[value="MATP"]');
-  opcaoP.hidden = !elLigado();
-  if (!elLigado() && $('par-periodo').value === 'MATP') $('par-periodo').value = 'MAT0';
-  estado.par.selecao.clear();
-  await Promise.all([atualizarKpisPareto(), atualizarGraficoPareto(), atualizarTabelaPareto()]);
-}
-
-// ----- KPIs: os mesmos da página Gráfico e Tabela + os do Pareto -----
-// cards de RCD, UND e contagens de um período (iguais aos da página Gráfico e Tabela)
-async function cardsPeriodo(per, where) {
-  const comVenda = `(COALESCE(${colExpr('rcd', per.atual)}, 0) <> 0 OR COALESCE(${colExpr('und', per.atual)}, 0) <> 0)`;
-  const [k] = await consultar(`SELECT
-      ${somaPeriodo('rcd', per.atual)} r0, ${somaPeriodo('rcd', per.ant)} r1, ${somaPeriodo('rcd', per.base)} r4,
-      ${somaPeriodo('und', per.atual)} u0, ${somaPeriodo('und', per.ant)} u1, ${somaPeriodo('und', per.base)} u4,
-      COUNT(DISTINCT d_corp) FILTER (WHERE ${comVenda}) corps,
-      COUNT(DISTINCT d_produto) FILTER (WHERE ${comVenda}) marcas,
-      COUNT(DISTINCT sku) FILTER (WHERE ${comVenda}) skus
-    FROM fato ${where}`);
-  const T = per.rot;
-  const cards = [
-    ['kpi-rcd', `RCD ${T}`, abreviar(k.r0)],
-    ['kpi-rcd', `Evol. RCD ${T}`, percentual(evolucao(k.r0, k.r1))],
-    ['kpi-rcd', 'CAGR 5Y RCD', percentual(cagr(k.r0, k.r4))],
-    ['kpi-und', `UND ${T}`, abreviar(k.u0)],
-    ['kpi-und', `Evol. UND ${T}`, percentual(evolucao(k.u0, k.u1))],
-    ['kpi-und', 'CAGR 5Y UND', percentual(cagr(k.u0, k.u4))],
-    ['kpi-cont', '#Corporações', inteiro(k.corps)],
-    ['kpi-cont', '#Marcas', inteiro(k.marcas)],
-    ['kpi-cont', '#SKUs', inteiro(k.skus)],
-  ];
-  if (per.atual === 'MATP') cards.forEach((c) => { if (/MAT\+1/.test(c[1])) c[0] += ' kpi-proj'; });
-  return cards;
-}
-const htmlCards = (cards) => cards.map(([cls, rotulo, valor]) =>
-  `<div class="kpi ${cls}"><div class="kpi-rotulo">${rotulo}</div><div class="kpi-valor">${valor}</div></div>`).join('');
-
-async function atualizarKpisPareto() {
-  const per = periodoPareto();
-  const med = $('par-medida').value;
-  const where = whereParetoSel();
-  const dims = estado.par.dimsGrafico;
-  const grupo = dims.length ? `concat_ws(' | ', ${dims.map(exprDim).join(', ')})` : `'Total'`;
-  const [cards, itens] = await Promise.all([
-    cardsPeriodo(per, where),
-    consultar(`SELECT ${grupo} AS g, ${somaPeriodo(med, per.atual)} AS v FROM fato ${where} GROUP BY 1`),
-  ]);
-  // Pareto dos itens do "Gráfico" (com a seleção da tabela, se houver)
-  const valores = itens.map((i) => Math.max(0, i.v || 0)).sort((a, b) => b - a);
-  const total = valores.reduce((s, v) => s + v, 0);
-  let acum = 0, nA = 0;
-  for (const v of valores) { if (total > 0 && acum / total < 0.8) nA++; acum += v; }
-  const nItens = valores.filter((v) => v > 0).length;
-  const top5 = valores.slice(0, 5).reduce((s, v) => s + v, 0);
-  cards.push(
-    ['kpi-pareto', 'Nº itens classe A', inteiro(total > 0 ? nA : null)],
-    ['kpi-pareto', '% dos itens que fazem 80%', percentual(divisao(nA, nItens))],
-    ['kpi-pareto', 'Concentração Top 5 (%)', percentual(divisao(top5, total))],
-  );
-  $('kpis-par').innerHTML = htmlCards(cards);
-}
-
-// ----- Gráfico -----
-async function atualizarGraficoPareto() {
-  const P = estado.par;
-  const per = periodoPareto();
-  const med = $('par-medida').value;
-  const dims = P.dimsGrafico;
-  const colunas = dims.map((k, i) => `${exprDim(k)} AS g${i}`);
-  // com seleção: marca quais barras têm as linhas/barras clicadas (destaque)
-  const sel = P.selecao.size ? `bool_or(${[...P.selecao.values()].join(' OR ')})` : 'TRUE';
-  const linhas = await consultar(`SELECT ${colunas.length ? colunas.join(', ') + ',' : ''}
-      ${somaPeriodo(med, per.atual)} AS v, ${sel} AS sel, bool_or(is_el) AS el
-    FROM fato ${whereParetoDrill()} ${colunas.length ? 'GROUP BY ALL' : ''}`);
-  P.grafico = linhas.map((l) => {
-    const valores = dims.map((_, i) => l['g' + i]);
-    return { valores, g: dims.length ? valores.join(' | ') : 'Total', v: l.v || 0, sel: l.sel, el: l.el };
-  });
-  desenharGraficoPareto();
-}
-
-function desenharGraficoPareto() {
-  const P = estado.par;
-  if (!P.grafico) return;
-  const per = periodoPareto();
-  const nomeMed = MEDIDAS_PARETO[$('par-medida').value];
-  $('titulo-pareto').textContent = `Pareto — ${nomeMed} ${per.rot}`;
-
-  // % acumulado sempre sobre todos os itens (na ordem do Pareto)
-  const todos = [...P.grafico].sort((a, b) => b.v - a.v);
-  const total = todos.reduce((s, i) => s + Math.max(0, i.v), 0);
-  let acum = 0;
-  for (const it of todos) {
-    it.classe = classePareto(total > 0 ? acum / total : 1);
-    acum += Math.max(0, it.v);
-    it.acum = total > 0 ? acum / total : null;
-    it.part = divisao(it.v, total);
-  }
-  const regra = aplicarExibicao(todos, P.exib, 'v');
-  const barras = regra.manter.map((it) => ({ ...it, nome: it.g }));
-  if (regra.outros.length) {
-    const v = regra.outros.reduce((s, i) => s + i.v, 0);
-    barras.push({
-      nome: 'Outros', outros: true, membros: regra.outros, v, part: divisao(v, total),
-      acum: regra.outros[regra.outros.length - 1].acum, sel: regra.outros.some((i) => i.sel), classe: '',
-    });
-  }
-  P.barras = barras;
-  const haSel = P.selecao.size > 0;
-  const cor = (b) => (b.outros ? COR_OUTROS_PARETO : COR_CLASSE[b.classe]);
-  const muitas = barras.length > 15;
-
-  // largura: barras com espaço mínimo; acima do card, rolagem horizontal
-  const el = $('grafico-pareto');
-  const disponivel = $('pareto-rolagem').clientWidth || 800;
-  el.style.width = Math.max(disponivel, 90 + barras.length * LARGURA_BARRA_PARETO) + 'px';
-  if (!estado.graficos['grafico-pareto']) {
-    estado.graficos['grafico-pareto'] = echarts.init(el);
-    const g = estado.graficos['grafico-pareto'];
-    g.on('click', (p) => {
-      if (p.componentType === 'series' && p.seriesType === 'bar') clicarBarraPareto(estado.par.barras[p.dataIndex], p.event && p.event.event && (p.event.event.ctrlKey || p.event.event.metaKey));
-    });
-    // nome completo ao passar o mouse no rótulo do eixo
-    g.on('mouseover', (e) => { if (e.componentType === 'xAxis') el.title = e.value; });
-    g.on('mouseout', (e) => { if (e.componentType === 'xAxis') el.title = ''; });
-  }
-  const grafico = estado.graficos['grafico-pareto'];
-  const curto = (s) => (String(s).length > 18 ? String(s).slice(0, 17) + '…' : s);
-  grafico.setOption({
-    animation: false,
-    tooltip: {
-      trigger: 'item',
-      formatter: (p) => {
-        const b = barras[p.dataIndex];
-        return `<b>${escaparHtml(b.nome)}</b>${b.el ? ' <span class="tag-el">EL</span>' : ''}<br>
-          ${nomeMed} ${per.rot}: <b>${inteiro(b.v)}</b><br>Participação: <b>${percentual(b.part)}</b><br>
-          % acumulado: <b>${percentual(b.acum)}</b><br>${b.outros ? `Outros: ${inteiro(b.membros.length)} itens` : `Classe: <b>${b.classe}</b>`}`;
-      },
-    },
-    grid: { left: 60, right: 50, top: 30, bottom: 110 },
-    xAxis: {
-      type: 'category', data: barras.map((b) => b.nome), triggerEvent: true,
-      axisLabel: { rotate: 45, fontSize: 10, interval: 0, formatter: curto },
-    },
-    yAxis: [
-      { type: 'value', max: (v) => v.max * 1.12, axisLabel: { formatter: abreviar } },
-      { type: 'value', min: 0, max: 100, interval: 20, splitLine: { show: false }, axisLabel: { formatter: (v) => v + '%' } },
-    ],
-    series: [
-      {
-        type: 'bar', barMaxWidth: 48, barCategoryGap: '20%',
-        data: barras.map((b) => ({
-          value: b.v,
-          itemStyle: { color: cor(b), opacity: haSel && !b.sel ? 0.3 : 1, borderColor: haSel && b.sel ? '#2B2B2B' : undefined, borderWidth: haSel && b.sel ? 1.5 : 0 },
-        })),
-        label: { show: true, position: 'top', fontSize: 10, color: '#2B2B2B', formatter: (p) => abreviar(p.value) },
-      },
-      {
-        type: 'line', yAxisIndex: 1, symbol: 'circle', symbolSize: 6, z: 5,
-        itemStyle: { color: '#2B2B2B' }, lineStyle: { color: '#2B2B2B', width: 2 },
-        data: barras.map((b, i) => ({
-          value: valido(b.acum) ? b.acum * 100 : null,
-          // para não poluir: com mais de 15 barras, rótulo a cada 2 pontos (e sempre no último)
-          label: { show: !muitas || i % 2 === 0 || i === barras.length - 1 },
-        })),
-        label: { position: 'top', fontSize: 9, color: '#2B2B2B', formatter: (p) => fmt1.format(p.value) + '%' },
-        tooltip: { show: false },
-        markLine: {
-          silent: true, symbol: 'none', lineStyle: { color: '#C0392B', type: 'dashed', width: 1.5 },
-          // rótulo no início da linha: continua visível com rolagem horizontal
-          label: { formatter: '80%', position: 'insideStartTop', color: '#C0392B', fontWeight: 'bold' },
-          data: [{ yAxis: 80 }],
-        },
-      },
-    ],
-  }, true);
-  grafico.resize();
-  const notas = [];
-  if (regra.escondidos) notas.push(`${inteiro(regra.escondidos)} itens fora do Top N não aparecem (o % acumulado considera todos).`);
-  if (!todos.length) notas.push('Nenhum dado com os filtros atuais.');
-  if (haSel) notas.push('Barras em destaque: linhas/barras clicadas (os cards consideram só elas).');
-  $('nota-grafico-par').textContent = notas.join(' ');
-}
-
-// Clique numa barra = clique na linha correspondente da tabela
-function clicarBarraPareto(barra, acumular) {
-  if (!barra) return;
-  const dims = estado.par.dimsGrafico;
-  const condItem = (it) => (dims.length ? '(' + it.valores.map((v, i) => `${exprDim(dims[i])} = ${sqlTexto(v)}`).join(' AND ') + ')' : 'TRUE');
-  const caminho = barra.outros ? 'graf' + SEP + '__outros__' : SEP + barra.valores.join(SEP);
-  const cond = barra.outros ? '(' + barra.membros.map(condItem).join(' OR ') + ')' : condItem(barra);
-  alternarSelecaoPareto(caminho, cond, acumular);
-}
-
-// ----- Tabela (matriz) -----
-// Part. %, % Acumulado e Classe: entre os itens do mesmo nível (sobre o total do nível acima)
-function marcarPareto(no) {
-  const filhos = [...no.filhos.values()].sort((a, b) => (b.v || 0) - (a.v || 0));
-  const total = filhos.reduce((s, f) => s + Math.max(0, f.v || 0), 0);
-  let acum = 0;
-  for (const f of filhos) {
-    f.classe = classePareto(total > 0 ? acum / total : 1);
-    acum += Math.max(0, f.v || 0);
-    f.acum = total > 0 ? acum / total : null;
-    f.part = divisao(f.v, total);
-    marcarPareto(f);
-  }
-}
-
-async function atualizarTabelaPareto() {
-  const P = estado.par;
-  const per = periodoPareto();
-  const med = $('par-medida').value;
-  const dims = P.dimsTabela;
-  const grupos = dims.map((k, i) => `${exprDim(k)} AS g${i}`);
-  const linhas = await consultar(`SELECT ${grupos.length ? grupos.join(', ') + ',' : ''}
-      ${somaPeriodo(med, per.atual)} v,
-      ${somaPeriodo('rcd', per.atual)} r0, ${somaPeriodo('rcd', per.ant)} r1, ${somaPeriodo('rcd', per.base)} r4,
-      ${somaPeriodo('und', per.atual)} u0, ${somaPeriodo('und', per.ant)} u1, ${somaPeriodo('und', per.base)} u4,
-      ${somaPeriodo('dos', per.atual)} d0, ${somasJanelaPreco()}, bool_or(is_el) AS el
-    FROM fato ${clausulaWhere(null)} ${grupos.length ? 'GROUP BY ALL' : ''}`);
-  const campos = [...CAMPOS_TABELA, 'v'];
-  const raiz = novoNo('Total', -1, '', []);
-  raiz.v = 0;
-  for (const l of linhas) {
-    let no = raiz;
-    somarCampos(raiz, l, campos);
-    dims.forEach((_, i) => {
-      const valor = l['g' + i];
-      let filho = no.filhos.get(valor);
-      if (!filho) {
-        filho = novoNo(valor, i, no.caminho + SEP + valor, [...no.valores, valor]);
-        filho.v = 0;
-        no.filhos.set(valor, filho);
-      }
-      somarCampos(filho, l, campos);
-      if (l.el) filho.el = true;
-      no = filho;
-    });
-  }
-  const completarTudo = (no) => { completarNo(no, raiz); no.filhos.forEach(completarTudo); };
-  completarTudo(raiz);
-  marcarPareto(raiz);
-  raiz.part = raiz.acum = 1;
-  P.tabela = { raiz, dims: [...dims], per, med };
-  desenharTabelaPareto();
-}
-
-// colunas da página Gráfico e Tabela + Part. % / % Acumulado / Classe depois da Medida
-function colunasPareto(per, med) {
-  const base = COLUNAS_TABELA(per.rot).filter((c) => !c.proj);
-  const extras = [
-    { id: 'part', titulo: 'Part. %', tipo: 'pct', cor: '#F2C94C' },
-    { id: 'acum', titulo: '% Acumulado', tipo: 'pct' },
-    { id: 'classe', titulo: 'Classe', tipo: 'classe' },
-  ];
-  const alvo = colunaMedidaPareto();
-  if (alvo === 'v') return [{ id: 'v', titulo: `${MEDIDAS_PARETO[med]} ${per.rot}`, tipo: 'num', cor: '#4FA3A5' }, ...extras, ...base];
-  const i = base.findIndex((c) => c.id === alvo);
-  return [...base.slice(0, i + 1), ...extras, ...base.slice(i + 1)];
-}
-
-function desenharTabelaPareto() {
-  const P = estado.par;
-  if (!P.tabela) return;
-  const { raiz, dims, per, med } = P.tabela;
-  const colunas = colunasPareto(per, med);
-  const { col, desc } = P.ordem;
-  const ultimoNivel = dims.length - 1;
-
-  const visiveis = [];
-  let escondidos = 0;
-  let cortou = false;
-  const percorrer = (no) => {
-    const regra = aplicarExibicao([...no.filhos.values()], P.exib, 'v');
-    escondidos += regra.escondidos;
-    const lista = regra.manter.sort((a, b) => {
-      if (col === 'nome') return (desc ? -1 : 1) * String(a.nome).localeCompare(String(b.nome), 'pt-BR');
-      if (col === 'classe') return (desc ? -1 : 1) * String(a.classe || 'Z').localeCompare(String(b.classe || 'Z'));
-      const va = valido(a[col]) ? a[col] : -Infinity;
-      const vb = valido(b[col]) ? b[col] : -Infinity;
-      return desc ? vb - va : va - vb;
-    });
-    if (regra.outros.length) {
-      const outros = novoNo('Outros', no.nivel + 1, no.caminho + SEP + '__outros__', no.valores);
-      outros.v = 0;
-      outros.ehOutros = true;
-      outros.membros = regra.outros.map((f) => f.nome);
-      for (const f of regra.outros) somarCampos(outros, f, [...CAMPOS_TABELA, 'v']);
-      completarNo(outros, raiz);
-      const total = [...no.filhos.values()].reduce((s, f) => s + Math.max(0, f.v || 0), 0);
-      outros.part = divisao(outros.v, total);
-      outros.acum = 1;
-      outros.classe = '';
-      lista.push(outros);
-    }
-    for (const f of lista) {
-      if (visiveis.length >= MAX_LINHAS_TABELA) { cortou = true; return; }
-      visiveis.push(f);
-      if (!f.ehOutros && f.nivel < ultimoNivel && !soSemDetalhamento(f) && P.expandidos.has(f.caminho)) percorrer(f);
-    }
-  };
-  const nivelBase = dims.length ? linhasDoDrill(raiz, P.drillCaminho, ultimoNivel, percorrer, visiveis) : 0;
-  const baseDrill = noDoDrill(raiz, P.drillCaminho) || raiz;
-
-  const maximos = {};
-  for (const l of visiveis) {
-    for (const c of colunas) {
-      if (!c.cor || l.ehOutros) continue;
-      const chave = c.id + '|' + l.nivel;
-      maximos[chave] = Math.max(maximos[chave] || 0, valido(l[c.id]) ? l[c.id] : 0);
-    }
-  }
-  const faixas = faixasCalor(visiveis, colunas);
-  const celula = (l, c, comBarra) => {
-    if (c.tipo === 'rs' || ['dc3', 'mg3'].includes(c.id)) return celulaPreco(l, c, comBarra ? faixas : null);
-    const v = l[c.id];
-    if (c.tipo === 'classe') {
-      return v ? `<td><span class="classe-pareto" style="background:${COR_CLASSE[v]};color:${corTexto(COR_CLASSE[v])}">${v}</span></td>` : '<td></td>';
-    }
-    const texto = c.tipo === 'num' ? inteiro(v) : percentual(v);
-    const classe = c.tipo === 'var' ? classeSinal(v) : '';
-    const max = maximos[c.id + '|' + l.nivel];
-    if (comBarra && c.cor && max > 0 && valido(v) && v > 0) {
-      const largura = Math.min(100, (v / max) * 100);
-      return `<td class="cel-barra ${classe}"><div class="barra" style="width:${largura}%;background:${c.cor}"></div><span>${texto}</span></td>`;
-    }
-    return `<td class="${classe}">${texto}</td>`;
-  };
-
-  const seta = (id) => (col === id ? (desc ? ' ▼' : ' ▲') : '');
-  const titulo = dims.length ? dims.map(rotuloDim).join(' › ') : '(sem dimensão)';
-  const cabecalho = `<thead><tr>
-      <th data-col="nome" class="${col === 'nome' ? 'ordenada' : ''}">${escaparHtml(titulo)}${seta('nome')}</th>
-      ${colunas.map((c) => `<th data-col="${c.id}" class="${col === c.id ? 'ordenada' : ''}">${c.titulo}${seta(c.id)}</th>`).join('')}
-    </tr></thead>`;
-
-  const haSelecao = P.selecao.size > 0;
-  const selecionada = (caminho) => [...P.selecao.keys()].some((c) => caminho === c || caminho.startsWith(c + SEP));
-  P.linhas = visiveis;
-  const corpo = '<tbody>' + visiveis.map((l, i) => {
-    const podeAbrir = !l.ehOutros && l.nivel < ultimoNivel && !soSemDetalhamento(l);
-    const aberto = P.expandidos.has(l.caminho);
-    const botao = podeAbrir
-      ? `<button class="btn-exp" data-i="${i}" title="${aberto ? 'Recolher' : 'Expandir'}">${aberto ? '−' : '+'}</button>`
-      : '<span class="btn-exp-vazio"></span>';
-    const classes = [`nivel-${Math.min(l.nivel, 3)}`];
-    if (l.ehOutros) classes.push('linha-outros');
-    if (haSelecao) classes.push(P.selecao.has(l.caminho) ? 'selecionada' : selecionada(l.caminho) ? '' : 'apagada');
-    return `<tr class="${classes.join(' ')}" data-i="${i}">
-      <td style="padding-left:${8 + (l.nivel - nivelBase) * 20}px">${botao}${escaparHtml(l.nome)}${l.el ? '<span class="tag-el">EL</span>' : ''}</td>
-      ${colunas.map((c) => celula(l, c, true)).join('')}</tr>`;
-  }).join('') + '</tbody>';
-  const nomeTotal = P.drillCaminho.length ? `Total — ${escaparHtml(P.drillCaminho.map((e) => e.nome).join(' › '))}` : 'Total';
-  const rodape = `<tfoot><tr><td>${nomeTotal}</td>${colunas.map((c) => (c.tipo === 'classe' ? '<td></td>' : celula(baseDrill, c, false))).join('')}</tr></tfoot>`;
-  $('btn-subir-par').hidden = !P.drillCaminho.length;
-  $('drill-caminho-par').textContent = textoDrill(P.drillCaminho);
-
-  $('tabela-par').innerHTML = cabecalho + corpo + rodape;
-  $('btn-expandir-par').hidden = $('btn-recolher-par').hidden = dims.length < 2;
-  $('btn-limpar-selecao-par').hidden = !haSelecao;
-  $('dica-selecao-par').textContent = haSelecao
-    ? `${P.selecao.size} ${P.selecao.size > 1 ? 'itens selecionados filtram' : 'item selecionado filtra'} os cards e ficam em destaque no gráfico.`
-    : estado.drill ? 'Drill-down ligado: clique numa linha para entrar nela; ⬆ Voltar sobe um nível.'
-      : 'Clique em uma linha ou barra para destacar no gráfico e filtrar os cards (Ctrl+clique para várias).';
-  const notas = [];
-  if (cortou) notas.push(`Mostrando as primeiras ${inteiro(MAX_LINHAS_TABELA)} linhas.`);
-  if (escondidos) notas.push(`${inteiro(escondidos)} linhas fora do Top N não aparecem.`);
-  notas.push('Part. %, % Acumulado e Classe seguem a ordem do Pareto (maior para menor) entre os itens de cada nível. Classe A: até 80%; B: 80–95%; C: acima de 95%.');
-  $('nota-tabela-par').textContent = notas.join(' ');
-}
-
-function alternarSelecaoPareto(caminho, cond, acumular) {
-  const P = estado.par;
-  if (acumular) {
-    if (P.selecao.has(caminho)) P.selecao.delete(caminho);
-    else P.selecao.set(caminho, cond);
-  } else if (P.selecao.has(caminho) && P.selecao.size === 1) {
-    P.selecao.clear();
-  } else {
-    P.selecao = new Map([[caminho, cond]]);
-  }
-  aplicarSelecaoPareto();
-}
-function aplicarSelecaoPareto() {
-  desenharTabelaPareto();
-  atualizarKpisPareto();
-  atualizarGraficoPareto();
-}
-function limparSelecaoPareto(redesenhar = true) {
-  const tinha = estado.par.selecao.size > 0;
-  estado.par.selecao.clear();
-  if (redesenhar || tinha) aplicarSelecaoPareto();
-}
-
-function lerExibicaoPareto() {
-  const n = parseInt($('par-topn').value, 10);
-  const auto80 = $('par-80').checked;
-  estado.par.exib = { topN: Number.isFinite(n) && n > 0 ? n : null, outros: $('par-outros').checked, auto80 };
-  $('par-topn').disabled = auto80;
-  $('par-outros').disabled = auto80;
-  // gráfico e tabela mudam juntos; a seleção deixa de valer (os "Outros" mudam)
-  if (estado.par.selecao.size) { estado.par.selecao.clear(); atualizarKpisPareto(); atualizarGraficoPareto(); }
-  else desenharGraficoPareto();
-  desenharTabelaPareto();
-}
-
-// ligações dos controles
-['par-medida', 'par-periodo'].forEach((id) => $(id).addEventListener('change', () => {
-  if (id === 'par-medida') estado.par.ordem = { col: colunaMedidaPareto(), desc: true };
-  atualizarPareto();
-}));
-$('par-topn').addEventListener('input', lerExibicaoPareto);
-$('par-outros').addEventListener('change', lerExibicaoPareto);
-$('par-80').addEventListener('change', lerExibicaoPareto);
-$('btn-expandir-par').addEventListener('click', () => {
-  const P = estado.par;
-  if (!P.tabela) return;
-  const abrir = (no) => no.filhos.forEach((f) => {
-    if (f.nivel < P.tabela.dims.length - 1) { P.expandidos.add(f.caminho); abrir(f); }
-  });
-  abrir(P.tabela.raiz);
-  desenharTabelaPareto();
-});
-$('btn-recolher-par').addEventListener('click', () => { estado.par.expandidos = new Set(); desenharTabelaPareto(); });
-$('btn-limpar-selecao-par').addEventListener('click', () => limparSelecaoPareto());
-$('btn-subir-par').addEventListener('click', () => { estado.par.drillCaminho.pop(); estado.par.selecao.clear(); aplicarSelecaoPareto(); });
-$('tabela-par').addEventListener('click', (e) => {
-  const P = estado.par;
-  const botao = e.target.closest('.btn-exp');
-  if (botao) {
-    const { caminho } = P.linhas[Number(botao.dataset.i)];
-    if (P.expandidos.has(caminho)) P.expandidos.delete(caminho); else P.expandidos.add(caminho);
-    desenharTabelaPareto();
-    return;
-  }
-  const th = e.target.closest('th');
-  if (th) {
-    const col = th.dataset.col;
-    P.ordem = P.ordem.col === col ? { col, desc: !P.ordem.desc } : { col, desc: col !== 'nome' && col !== 'classe' };
-    desenharTabelaPareto();
-    return;
-  }
-  const tr = e.target.closest('tbody tr');
-  if (tr) {
-    const linha = P.linhas[Number(tr.dataset.i)];
-    if (estado.drill) {
-      if (noDoDrill(P.tabela.raiz, P.drillCaminho) === linha) return;
-      P.drillCaminho.push(entradaDrill(linha, P.tabela.dims));
-      P.selecao.clear();
-      aplicarSelecaoPareto();
-      return;
-    }
-    alternarSelecaoPareto(linha.caminho, condicaoLinha(linha, P.tabela.dims), e.ctrlKey || e.metaKey);
-  }
-});
-
-// =====================================================================
 // Portfólio: matriz Linhas × Colunas em mapa de calor, com caixa "Leitura"
-// e cópia como imagem. Respeita os filtros e as ELs.
+// e cópia como imagem. Respeita os filtros.
 // =====================================================================
 const CHAVE_LEITURA = 'dashboard-farma:leitura:';
 const COR_CALOR_MIN = [0xEE, 0xF1, 0xF5]; // #EEF1F5
@@ -3910,9 +2224,6 @@ function whereSelPort() {
 async function atualizarPortfolio() {
   estado.portPendente = false;
   const P = estado.port;
-  const opcaoP = $('port-periodo').querySelector('option[value="MATP"]');
-  opcaoP.hidden = !elLigado();
-  if (!elLigado() && $('port-periodo').value === 'MATP') $('port-periodo').value = 'MAT0';
   P.selecao = null;
   const per = periodoPort();
   const dims = P.dimsLinhas;
@@ -4183,11 +2494,8 @@ function desenharMatrizPort() {
 function desenharRodapePort() {
   const per = periodoPort();
   let ini = '', fim = '';
-  if (per.atual === 'MATP') { const p = rotulosProjetados(); ini = p[0]; fim = p[p.length - 1]; }
-  else {
-    const j = per.atual.startsWith('YTD') ? indicesJanela('YTD', 0) : indicesJanela('MAT', Number(per.atual.slice(3)));
-    if (j.length) { ini = estado.meses[j[0]]; fim = estado.meses[j[j.length - 1]]; }
-  }
+  const j = per.atual.startsWith('YTD') ? indicesJanela('YTD', 0) : indicesJanela('MAT', Number(per.atual.slice(3)));
+  if (j.length) { ini = estado.meses[j[0]]; fim = estado.meses[j[j.length - 1]]; }
   $('port-fonte').textContent = `Fonte: ${estado.nomeArquivo || '-'} · ${per.rot} = ${ini || '?'} a ${fim || '?'}`;
 }
 
@@ -4296,8 +2604,7 @@ $('btn-limpar-selecao-port').addEventListener('click', () => selecionarPort(null
 // =====================================================================
 // Lançamentos Mercado: só os produtos lançados no período escolhido,
 // com eixo em calendário ou alinhado no mês de lançamento (Mês 1).
-// Respeita os filtros da página Filtros. Com "Incluir ELs e MAT+1"
-// ligado, as ELs também são lançamentos (Mês 1 da EL = mês de lançamento).
+// Respeita os filtros da página Filtros.
 // =====================================================================
 const LANC = '__lanc'; // dimensão "Lançamento" (apresentação ou marca, conforme o Nível)
 const CAMPOS_LANC = ['rA', 'uA', 'pfA', 'rcA', 'r12', 'u12', 'mat0', 'rY0', 'rY1', 'rY2', 'uY0', 'uY1', 'uY2'];
@@ -4311,13 +2618,8 @@ estado.lancPendente = true;
 
 const rotuloDimLanc = (k) => (k === LANC ? 'Lançamento' : rotuloDim(k));
 const valorLanc = (it, k) => (k === LANC ? it.unidade : it.d[k]);
-// rótulo de um mês da linha do tempo (meses projetados do MAT+1 com *)
-function rotuloTempo(t) {
-  const N = estado.meses.length;
-  if (t < N) return t >= 0 ? estado.meses[t] : '-';
-  const p = rotulosProjetados()[t - N];
-  return p ? p + '*' : '-';
-}
+// rótulo de um mês da linha do tempo
+const rotuloTempo = (t) => estado.meses[t] ?? '-';
 
 function prepararLanc() {
   const L = estado.lanc;
@@ -4357,11 +2659,8 @@ function renderizarSeletoresLanc() {
 //  'venda' = primeiro mês com unidades > 0 (vendendo já no 1º mês da base = lançado antes: fica de fora);
 //  'cad'   = data de cadastro (Lancamento Apresentacao).
 // No nível Produto/Marca a regra vale para a marca inteira (somando as apresentações).
-// As ELs são sempre lançamentos, no 1º mês do MAT atual.
 function exprMesLancSku(modo) {
   const N = estado.meses.length;
-  const janela = indicesJanela('MAT', 0);
-  const mesEL = janela.length ? janela[0] : Math.max(0, N - 12);
   const primeiraVenda = (inicio) => `COALESCE(${estado.meses.map((_, i) => `CASE WHEN und_m${i} > 0 THEN ${i === 0 && inicio ? -1 : i} END`).join(', ')})`;
   const lancSku = modo === 'cad' ? `lanc_cad - ${estado.mesesObj[0].indice}` : primeiraVenda(modo === 'venda');
   // colunas auxiliares da regra: unidades nos 12 primeiros meses e no último mês com dados
@@ -4370,9 +2669,9 @@ function exprMesLancSku(modo) {
   const colunas = `(${ini12}) AS u_ini12, COALESCE(und_m${ult}, 0) AS u_ult`;
   const regra = modo === 'regra';
   return {
-    lancSku, mesEL, colunas, regra, ultimoMes: estado.meses[ult],
+    lancSku, colunas, regra, ultimoMes: estado.meses[ult],
     // condição da regra, por unidade (produto ou apresentação): agregada (GROUP BY) ou janela (OVER)
-    cond: (soma) => (regra ? `(bool_or(is_el) ${soma} OR (SUM(u_ini12) ${soma} = 0 AND SUM(u_ult) ${soma} > 0))` : 'TRUE'),
+    cond: (soma) => (regra ? `(SUM(u_ini12) ${soma} = 0 AND SUM(u_ult) ${soma} > 0)` : 'TRUE'),
   };
 }
 const descricaoCriterioLanc = (modo) => (modo === 'regra'
@@ -4381,44 +2680,41 @@ const descricaoCriterioLanc = (modo) => (modo === 'regra'
 
 async function buscarLancamentos({ modo, marca, ini, fim, aoCorrigirFim }) {
   const N = estado.meses.length;
-  const NT = N + (elLigado() ? 12 : 0); // com as ELs ligadas, a linha do tempo inclui os 12 meses do MAT+1
   if (!Number.isFinite(fim)) fim = N - 1;
   if (ini > fim) { fim = ini; if (aoCorrigirFim) aoCorrigirFim(fim); }
   const crit = exprMesLancSku(modo);
-  const { lancSku, mesEL } = crit;
   const unidade = marca ? 'd_produto' : 'd_apres';
   const dims = estado.dims.map((d) => `d_${d.key} AS "k_${d.key}"`);
   const valores = [];
   const mercado = [];
-  for (let t = 0; t < NT; t++) {
-    const c = t < N ? `m${t}` : `p${t - N}`;
-    for (const m of ['rcd', 'und', 'pf', 'rc']) valores.push(`${colExpr(m, c)} AS ${m}_${t}`);
-    mercado.push(`SUM(${colExpr('und', c)}) AS u_${t}`, `SUM(${colExpr('rcd', c)}) AS r_${t}`);
+  for (let t = 0; t < N; t++) {
+    for (const m of ['rcd', 'und', 'pf', 'rc']) valores.push(`${m}_m${t} AS ${m}_${t}`);
+    mercado.push(`SUM(und_m${t}) AS u_${t}`, `SUM(rcd_m${t}) AS r_${t}`);
   }
   const where = clausulaWhere(null);
   const [linhas, [merc]] = await Promise.all([
     consultar(`WITH b AS (
-        SELECT *, CASE WHEN is_el THEN ${mesEL} ELSE ${lancSku} END AS l_sku, ${unidade} AS unidade, ${crit.colunas} FROM fato ${where}
+        SELECT *, ${crit.lancSku} AS l_sku, ${unidade} AS unidade, ${crit.colunas} FROM fato ${where}
       ), u AS (SELECT *, min(l_sku) OVER w AS l_lanc, ${crit.cond('OVER w')} AS e_lanc FROM b WINDOW w AS (PARTITION BY unidade))
-      SELECT unidade, l_lanc, is_el, sku, COALESCE(rcd_MAT0, 0) AS mat0, COALESCE(und_MAT0, 0) AS umat0,
+      SELECT unidade, l_lanc, sku, COALESCE(rcd_MAT0, 0) AS mat0, COALESCE(und_MAT0, 0) AS umat0,
         ${dims.join(', ')}, ${valores.join(', ')}
       FROM u WHERE l_lanc BETWEEN ${ini} AND ${fim} AND e_lanc`),
     consultar(`SELECT SUM(rcd_MAT0) AS rmat, ${mercado.join(', ')} FROM fato ${where}`),
   ]);
   const chaves = estado.dims.map((d) => d.key);
   const itens = linhas.map((l) => {
-    const it = { unidade: l.unidade, L: l.l_lanc, el: !!l.is_el, sku: l.sku, mat0: l.mat0, umat0: l.umat0, d: {}, r: [], u: [], p: [], c: [] };
+    const it = { unidade: l.unidade, L: l.l_lanc, sku: l.sku, mat0: l.mat0, umat0: l.umat0, d: {}, r: [], u: [], p: [], c: [] };
     for (const k of chaves) it.d[k] = l['k_' + k];
-    for (let t = 0; t < NT; t++) {
+    for (let t = 0; t < N; t++) {
       it.r.push(l['rcd_' + t] || 0); it.u.push(l['und_' + t] || 0);
       it.p.push(l['pf_' + t] || 0); it.c.push(l['rc_' + t] || 0);
     }
     return it;
   });
   return {
-    itens, N, NT, rmat: merc.rmat,
-    mercadoU: Array.from({ length: NT }, (_, t) => merc['u_' + t] || 0),
-    mercadoR: Array.from({ length: NT }, (_, t) => merc['r_' + t] || 0),
+    itens, N, rmat: merc.rmat,
+    mercadoU: Array.from({ length: N }, (_, t) => merc['u_' + t] || 0),
+    mercadoR: Array.from({ length: N }, (_, t) => merc['r_' + t] || 0),
   };
 }
 
@@ -4444,27 +2740,25 @@ async function atualizarLanc() {
 function calcularLanc() {
   const L = estado.lanc;
   if (!L.dados) { L.calc = null; return; }
-  const { itens, N, NT } = L.dados;
+  const { itens, N } = L.dados;
   const H = Number($('lanc-horizonte').value) || 12;
   const alinhado = $('lanc-eixo').value === 'alinhado';
   const inicio = itens.length ? Math.min(...itens.map((it) => it.L)) : 0; // Calendário: lançamento mais antigo
-  const posicoes = alinhado ? H : Math.max(0, Math.min(H, NT - inicio));
+  const posicoes = alinhado ? H : Math.max(0, Math.min(H, N - inicio));
   const rotulos = Array.from({ length: posicoes }, (_, k) => (alinhado ? `Mês ${k + 1}` : rotuloTempo(inicio + k)));
   const tempo = (it, k) => (alinhado ? it.L + k : inicio + k); // mês da base na posição k do eixo
   for (const it of itens) {
-    // SKUs reais param no último mês da base; as ELs seguem pelos 12 meses do MAT+1
-    const fimDados = it.el ? NT : N;
     it.pos = []; // posição do eixo -> mês da base (null = sem dado: antes do lançamento ou depois da base)
     for (const c of ['rA', 'uA', 'pfA', 'rcA']) it[c] = 0;
     for (let k = 0; k < posicoes; k++) {
       const t = tempo(it, k);
-      const ok = t >= it.L && t < fimDados;
+      const ok = t >= it.L && t < N; // os SKUs param no último mês da base
       it.pos.push(ok ? t : null);
       if (!ok) continue;
       it.rA += it.r[t]; it.uA += it.u[t]; it.pfA += it.p[t]; it.rcA += it.c[t];
     }
     const t12 = it.L + 11;
-    it.t12 = t12 < fimDados ? t12 : null;
+    it.t12 = t12 < N ? t12 : null;
     it.r12 = it.t12 !== null ? it.r[t12] : 0;
     it.u12 = it.t12 !== null ? it.u[t12] : 0;
     it.info = { L: it.L, t12: it.t12 };
@@ -4473,25 +2767,20 @@ function calcularLanc() {
   // O mercado de cada ano é somado nos MESMOS meses do calendário daquele ano do lançamento.
   const nAnos = Math.round(H / 12);
   const { mercadoR, mercadoU } = L.dados;
-  const fimUnidade = new Map();
-  for (const it of itens) fimUnidade.set(it.unidade, Math.max(fimUnidade.get(it.unidade) || 0, it.el ? NT : N));
   for (const it of itens) {
-    const fim = fimUnidade.get(it.unidade);
     it.info.anos = [];
     for (let a = 0; a < 3; a++) {
       let r = 0, u = 0, meses = 0, mR = 0, mU = 0;
       for (let j = 0; j < 12 && a < nAnos; j++) {
         const t = it.L + 12 * a + j;
-        if (t >= fim) break;
+        if (t >= N) break;
         meses++; r += it.r[t]; u += it.u[t]; mR += mercadoR[t]; mU += mercadoU[t];
       }
       it['rY' + a] = r; it['uY' + a] = u;
       it.info.anos.push({ meses, mR, mU });
     }
   }
-  const projetado = new Set();
-  if (!alinhado) for (let k = 0; k < posicoes; k++) if (inicio + k >= N) projetado.add(k);
-  L.calc = { H, alinhado, inicio, posicoes, rotulos, projetado, nAnos };
+  L.calc = { H, alinhado, inicio, posicoes, rotulos, nAnos };
 }
 
 function itensSelecionadosLanc() {
@@ -4551,8 +2840,7 @@ function acumular(v) {
 function desenharGraficosLanc() {
   const L = estado.lanc;
   if (!L.calc) return;
-  const { posicoes, rotulos, projetado, alinhado } = L.calc;
-  const { N } = L.dados;
+  const { posicoes, rotulos, alinhado } = L.calc;
   const acum = $('lanc-acum').value === 'acum';
   const tipo = $('lanc-tipo').value;
   const itens = itensSelecionadosLanc();
@@ -4566,15 +2854,12 @@ function desenharGraficosLanc() {
     porGrupo.get(g).push(it);
   }
   const montar = (nome, lista) => {
-    const linha = { g: nome, el: lista.some((it) => it.el), r0: lista.reduce((s, it) => s + it.rA, 0) };
+    const linha = { g: nome, r0: lista.reduce((s, it) => s + it.rA, 0) };
     let r = somarPosicoes(lista, 'r', posicoes);
     let u = somarPosicoes(lista, 'u', posicoes);
     if (acum) { r = acumular(r); u = acumular(u); }
     r.forEach((v, k) => { linha['r_' + k] = v; linha['u_' + k] = u[k]; });
-    // no eixo alinhado, cada lançamento chega ao MAT+1 projetado num ponto diferente
-    const proj = new Set();
-    if (alinhado) for (const it of lista) it.pos.forEach((t, k) => { if (t !== null && t >= N) proj.add(k); });
-    return { linha, proj, lista };
+    return { linha, lista };
   };
   const todos = [...porGrupo].map(([nome, lista]) => montar(nome, lista));
   const regra = aplicarExibicao(todos.map((x) => Object.assign(x.linha, { _x: x })), L.exib);
@@ -4586,17 +2871,17 @@ function desenharGraficosLanc() {
     manter = manter.slice(0, MAX_SERIES);
     nota = `Mostrando os ${MAX_SERIES} maiores; os demais estão em "Outros".`;
   }
-  const grupos = manter.map((x, i) => ({ nome: x.linha.g, linha: x.linha, cor: CORES[i % CORES.length], proj: x.proj }));
+  const grupos = manter.map((x, i) => ({ nome: x.linha.g, linha: x.linha, cor: CORES[i % CORES.length] }));
   if (outros.length) {
     const o = montar('Outros', outros.flatMap((x) => x.lista));
-    grupos.push({ nome: 'Outros', linha: o.linha, cor: COR_OUTROS, proj: o.proj });
+    grupos.push({ nome: 'Outros', linha: o.linha, cor: COR_OUTROS });
   }
   const totalGeral = {};
   for (let k = 0; k < posicoes; k++) {
     totalGeral['r_' + k] = todos.reduce((s, x) => s + (x.linha['r_' + k] || 0), 0);
     totalGeral['u_' + k] = todos.reduce((s, x) => s + (x.linha['u_' + k] || 0), 0);
   }
-  const per = { mes: true, rotulos, colunas: rotulos.map((_, k) => k), projetado, atual: posicoes - 1 };
+  const per = { mes: true, rotulos, colunas: rotulos.map((_, k) => k), atual: posicoes - 1 };
 
   if (tipo === 'waterfall') {
     const n = L.exib.topN || 5;
@@ -4640,7 +2925,6 @@ function desenharGraficosLanc() {
   desenharLegendaLanc(grupos, comMedia);
   if (!itens.length) nota = 'Nenhum lançamento no período escolhido (confira "Lançados desde" e os filtros).';
   if (alinhado) nota += (nota ? ' ' : '') + 'Mês 1 = mês de lançamento. Linhas interrompidas: o lançamento ainda não tem esse mês.';
-  if (projetado.size || grupos.some((g) => g.proj.size)) nota += ' Pontos hachurados/vazados = meses projetados (MAT+1).';
   if ($('lanc-media').checked && tipo === 'cem') nota += ' A média não aparece no gráfico 100%.';
   $('nota-grafico-lanc').textContent = nota;
 }
@@ -4651,7 +2935,7 @@ function desenharLegendaLanc(grupos, comMedia, estatica = false) {
   leg._estatica = estatica;
   leg.innerHTML = grupos.map((g, i) =>
     `<div class="leg-item${estatica ? ' estatica' : ''}${!estatica && estado.lanc.ocultas.has(g.nome) ? ' oculta' : ''}" data-i="${i}" title="${escaparHtml(g.nome)}">
-      <span class="leg-cor" style="background:${g.cor}"></span><span class="leg-nome">${escaparHtml(g.nome)}</span>${g.linha && g.linha.el ? '<span class="tag-el">EL</span>' : ''}
+      <span class="leg-cor" style="background:${g.cor}"></span><span class="leg-nome">${escaparHtml(g.nome)}</span>
     </div>`).join('')
     + (comMedia ? '<div class="leg-item estatica"><span class="leg-media"></span><span class="leg-nome">Média dos lançamentos</span></div>' : '');
 }
@@ -4671,19 +2955,17 @@ $('legenda-lanc').addEventListener('click', (e) => {
 
 // ----- Tabela (matriz) -----
 function noLanc(nome, nivel, caminho, valores) {
-  const no = { nome, nivel, caminho, valores, filhos: new Map(), unidades: new Map(), el: false };
+  const no = { nome, nivel, caminho, valores, filhos: new Map(), unidades: new Map() };
   for (const c of CAMPOS_LANC) no[c] = 0;
   return no;
 }
 function somarNoLanc(no, it) {
   for (const c of CAMPOS_LANC) no[c] += it[c] || 0;
   no.unidades.set(it.unidade, it.info);
-  if (it.el) no.el = true;
 }
 function juntarNosLanc(destino, origem) {
   for (const c of CAMPOS_LANC) destino[c] += origem[c] || 0;
   origem.unidades.forEach((v, k) => destino.unidades.set(k, v));
-  if (origem.el) destino.el = true;
 }
 // Anos, Mês 12 e médias. MS% = valor do lançamento ÷ valor do mercado filtrado nos mesmos meses
 function completarNoLanc(no) {
@@ -4918,7 +3200,7 @@ function desenharTabelaLanc() {
     if (l.ehOutros) classes.push('linha-outros');
     if (haSelecao) classes.push(L.selecao.has(l.caminho) ? 'selecionada' : selecionada(l.caminho) ? '' : 'apagada');
     return `<tr class="${classes.join(' ')}" data-i="${i}">
-      <td style="padding-left:${8 + l.nivel * 20}px">${botao}${escaparHtml(l.nome)}${l.el ? '<span class="tag-el">EL</span>' : ''}</td>
+      <td style="padding-left:${8 + l.nivel * 20}px">${botao}${escaparHtml(l.nome)}</td>
       ${colunas.map((c) => celula(l, c, true)).join('')}</tr>`;
   }).join('') + '</tbody>';
   const rodape = `<tfoot><tr><td>Total (${inteiro(raiz.nLanc)} lançamentos)</td>${colunas.map((c) => celula(raiz, c, false)).join('')}</tr></tfoot>`;
@@ -5020,8 +3302,8 @@ $('tabela-lanc').addEventListener('click', (e) => {
 // próprio navegador (html2canvas) — nada é enviado a servidores.
 // Conteúdo da página: [data-captura] ou, se não houver, .area-principal.
 // =====================================================================
-const SELETOR_BLOCOS = '.card-grafico, .card-tabela, .card-preco, .card-p2, .ec-g, [data-captura-bloco]';
-const SELETOR_LEGENDAS = '.card-legenda, .ec-legenda-card, #p2-legenda';
+const SELETOR_BLOCOS = '.card-grafico, .card-tabela, [data-captura-bloco]';
+const SELETOR_LEGENDAS = '.card-legenda';
 let promessaHtml2canvas = null;
 
 function carregarHtml2canvas() {
@@ -5046,9 +3328,7 @@ function resumoFiltros() {
     const lista = v.slice(0, 3).join(', ') + (v.length > 3 ? ` (+${v.length - 3})` : '');
     partes.push(`${d.rotulo}: ${f.modo === 'exc' ? 'todos exceto ' : ''}${lista}`);
   }
-  let texto = partes.length ? partes.join('; ') : 'nenhum';
-  if (elLigado()) texto += ' · com ELs e MAT+1';
-  return texto;
+  return partes.length ? partes.join('; ') : 'nenhum';
 }
 // período: seletores da barra cujo nome é Período, Tempo, Lançados desde ou Horizonte
 function periodoDaPagina(main) {
@@ -5227,7 +3507,7 @@ function conteudoDaPagina(main) {
 }
 // legenda compartilhada perto de um card de gráfico (até 3 níveis acima)
 function legendaDoBloco(card) {
-  if (!card.querySelector('[_echarts_instance_]') && !card.matches('.ec-g')) return null;
+  if (!card.querySelector('[_echarts_instance_]')) return null;
   let p = card.parentElement;
   for (let k = 0; k < 3 && p; k++, p = p.parentElement) {
     const leg = [...p.querySelectorAll(SELETOR_LEGENDAS)].find((l) => !l.contains(card) && !card.contains(l));
@@ -5440,24 +3720,24 @@ async function aplicarTaxonomia() {
   await c.query(`UPDATE fato SET ${[
     ...NIVEIS_TAX.map((k, i) => `d_${k} = ${nivel(i + 1)}`),
     ...dimsExtras.filter((a) => presentes.includes(a.key)).map((a) => `d_${a.key} = ${atrib(a.key)}`),
-  ].join(', ')} FROM tax t WHERE fato.sku = t.sku AND NOT fato.is_el`);
+  ].join(', ')} FROM tax t WHERE fato.sku = t.sku`);
   // Quantidade Num da taxonomia (vazia: fica a da base) e as doses recalculadas com ela
   if (presentes.includes('qtdnum')) {
     await c.query(`UPDATE fato SET qtdnum = COALESCE(num(NULLIF(TRIM(t.qtdnum), '')), fato.qtdnum)
-      FROM tax t WHERE fato.sku = t.sku AND NOT fato.is_el`);
+      FROM tax t WHERE fato.sku = t.sku`);
     if (doses.length) {
       await c.query(`UPDATE fato SET ${doses.map((d) => `${d} = ${d.replace('dos_', 'und_')} * qtdnum`).join(', ')}
-        WHERE NOT is_el AND sku IN (SELECT sku FROM tax)`);
+        WHERE sku IN (SELECT sku FROM tax)`);
     }
   }
   await c.query(`UPDATE fato SET ${NIVEIS_TAX.map((k) => `d_${k} = ${sqlTexto(SEM_CATEGORIA)}`).join(', ')}
-    WHERE NOT is_el AND sku NOT IN (SELECT sku FROM tax)`);
+    WHERE sku NOT IN (SELECT sku FROM tax)`);
   // colunas que vêm da taxonomia: sem valor na base ("-", vazia ou ausente) = "(sem informação)"
   for (const at of dimsExtras.filter((x) => presentes.includes(x.key))) {
-    await c.query(`UPDATE fato SET d_${at.key} = '${SEM_INFORMACAO}' WHERE NOT is_el AND d_${at.key} IN ('(não informado)', '(vazio)', '-')`);
+    await c.query(`UPDATE fato SET d_${at.key} = '${SEM_INFORMACAO}' WHERE d_${at.key} IN ('(não informado)', '(vazio)', '-')`);
   }
   const [r] = await consultar(`SELECT COUNT(DISTINCT sku) AS total, COUNT(DISTINCT sku) FILTER (WHERE sku IN (SELECT sku FROM tax)) AS casaram
-    FROM fato WHERE NOT is_el`);
+    FROM fato`);
   estado.tax.casaram = r;
 }
 
@@ -5483,7 +3763,7 @@ async function atualizarValidacao() {
   if (j.texto) {
     const linhas = await consultar(`SELECT sku, any_value(d_apres) AS apres, SUM(${exprJanelaPreco('und')}) u,
         SUM(${exprJanelaPreco('pf')}) p, SUM(${exprJanelaPreco('rcd')}) r, SUM(${exprJanelaPreco('rc')}) c
-      FROM fato WHERE NOT is_el GROUP BY sku HAVING u > 0 AND p > 0 AND r > 0 AND c > 0 ORDER BY u DESC LIMIT 3`);
+      FROM fato GROUP BY sku HAVING u > 0 AND p > 0 AND r > 0 AND c > 0 ORDER BY u DESC LIMIT 3`);
     const fmtV = (v) => fmt2.format(v);
     c = `<table class="tabela-validacao"><thead><tr><th>cd_apresentacao</th><th>Apresentação</th><th>Unidades</th><th>Valor PF</th>
       <th>Valor RCD</th><th>Valor RC</th><th>PF/UND</th><th>RCD/UND</th><th>RC/UND</th><th>Desc. Com.</th><th>Margem PDV</th></tr></thead><tbody>
@@ -5514,7 +3794,6 @@ async function taxonomiaMudou(imediato = false) {
     // base sem as colunas CLASSIF. GERAL: com taxonomia, os filtros Categoria 01–05 passam a existir
     const faltam = DIMENSOES.some((d) => dimDaTaxonomia(d.key) && !estado.dims.some((x) => x.key === d.key));
     await aplicarTaxonomia();
-    estado.cacheValoresEL = {};
     if (faltam) {
       estado.dims = DIMENSOES.filter((d) => estado.dims.some((x) => x.key === d.key) || dimDaTaxonomia(d.key));
       prepararInterface();
@@ -5573,7 +3852,7 @@ async function carregarLinhasCategorizacao() {
       any_value(d_corp) corp, any_value(d_molecula) mol, any_value(d_ct4) ct4, SUM(rcd_MAT0) rcd,
       ${estado.dims.map((d) => `any_value(f.d_${d.key}) AS "k_${d.key}"`).join(', ')},
       any_value(o.c1) b1, any_value(o.c2) b2, any_value(o.c3) b3, any_value(o.c4) b4, any_value(o.c5) b5
-    FROM fato f JOIN cat_orig o ON o.rid = f.rid WHERE NOT f.is_el GROUP BY f.sku`);
+    FROM fato f JOIN cat_orig o ON o.rid = f.rid GROUP BY f.sku`);
   estado.tax.linhas = linhas.map((l) => ({
     ...l, rcd: l.rcd || 0, base: [l.b1, l.b2, l.b3, l.b4, l.b5].map(normCat),
     d: Object.fromEntries(estado.dims.map((d) => [d.key, l['k_' + d.key]])),
@@ -5975,11 +4254,11 @@ async function atualizarLmapa() {
 function calcularLmapa() {
   const M = estado.lmapa;
   if (!M.dados) return;
-  const { itens, N, NT } = M.dados;
+  const { itens, N } = M.dados;
   const H = Number($('lmapa-valores').value) || 0;
   for (const it of itens) {
     if (!H) { it.mR = it.mat0; it.mU = it.umat0; continue; }
-    const fim = Math.min(it.L + H, it.el ? NT : N); // SKUs reais param no último mês da base
+    const fim = Math.min(it.L + H, N); // os SKUs param no último mês da base
     let r = 0, u = 0;
     for (let t = it.L; t < fim; t++) { r += it.r[t]; u += it.u[t]; }
     it.mR = r; it.mU = u;
@@ -6011,7 +4290,7 @@ function resumirLmapa(g, lista) {
   const u = lista.reduce((s, it) => s + it.mU, 0);
   return {
     g, itens: lista, skus: new Set(lista.map((it) => it.sku)).size, lancs: new Set(lista.map((it) => it.unidade)).size,
-    r, u, preco: u > 0 ? r / u : null, L: lista.length ? Math.min(...lista.map((it) => it.L)) : null, el: lista.some((it) => it.el),
+    r, u, preco: u > 0 ? r / u : null, L: lista.length ? Math.min(...lista.map((it) => it.L)) : null,
   };
 }
 
@@ -6096,8 +4375,8 @@ function desenharGraficoLmapa() {
       name: g.g, type: 'scatter', z: 3,
       itemStyle: {
         color: g.cor, opacity: apagada ? 0.18 : 0.8,
-        borderColor: comFiltro && !apagada ? '#2B2B2B' : g.el ? '#045b7b' : '#FFFFFF',
-        borderWidth: comFiltro && !apagada ? 2 : g.el ? 2 : 1, borderType: g.el && !comFiltro ? 'dashed' : 'solid',
+        borderColor: comFiltro && !apagada ? '#2B2B2B' : '#FFFFFF',
+        borderWidth: comFiltro && !apagada ? 2 : 1,
       },
       emphasis: { focus: 'self', itemStyle: { opacity: 1 } },
       data: [{ value: [g.u, g.r], symbolSize: tamanho(g.skus), grupo: g.g }],
@@ -6132,7 +4411,7 @@ function desenharGraficoLmapa() {
       formatter: (p) => {
         const g = grupos.find((x) => x.g === p.seriesName);
         if (!g) return '';
-        return `<b>${escaparHtml(g.g)}</b>${g.el ? ' <span class="tag-el">EL</span>' : ''}<br>
+        return `<b>${escaparHtml(g.g)}</b><br>
           Nº de SKUs: <b>${inteiro(g.skus)}</b> · lançamentos: ${inteiro(g.lancs)}<br>
           RCD: <b>${inteiro(g.r)}</b> (${percentual(divisao(g.r, M.totalGeral.r))})<br>
           UND: <b>${inteiro(g.u)}</b> (${percentual(divisao(g.u, M.totalGeral.u))})<br>
@@ -6158,7 +4437,7 @@ function desenharGraficoLmapa() {
   if (M.escondidos) notas.push(`${inteiro(M.escondidos)} bolhas fora do Top N não aparecem.`);
   if (log && grupos.length < M.grupos.length) notas.push(`${inteiro(M.grupos.length - grupos.length)} bolhas com valor zero não aparecem na escala logarítmica.`);
   if (M.faixa) notas.push(`Faixa dos eixos: UND ${abreviar(M.faixa.x[0])} a ${abreviar(M.faixa.x[1])}; RCD ${abreviar(M.faixa.y[0])} a ${abreviar(M.faixa.y[1])} — cards e tabela consideram só as bolhas dentro dela.`);
-  notas.push('Arraste as barras dos eixos (ou use a roda do mouse) para aproximar. Tamanho da bolha = nº de SKUs; borda tracejada = tem EL.');
+  notas.push('Arraste as barras dos eixos (ou use a roda do mouse) para aproximar. Tamanho da bolha = nº de SKUs.');
   $('nota-lmapa').textContent = notas.join(' ');
   $('btn-zoom-lmapa').hidden = !M.faixa;
 }
@@ -6375,7 +4654,7 @@ function desenharLegendaLmapa(grupos) {
   const M = estado.lmapa;
   $('legenda-lmapa').innerHTML = grupos.map((g, i) => `
     <div class="leg-item${M.ocultas.has(g.g) ? ' oculta' : ''}" data-i="${i}" title="${escaparHtml(g.g)}">
-      <span class="leg-cor" style="background:${g.cor};border-radius:50%"></span><span class="leg-nome">${escaparHtml(g.g)}</span>${g.el ? '<span class="tag-el">EL</span>' : ''}
+      <span class="leg-cor" style="background:${g.cor};border-radius:50%"></span><span class="leg-nome">${escaparHtml(g.g)}</span>
     </div>`).join('');
   $('legenda-lmapa')._grupos = grupos;
 }
@@ -6483,7 +4762,7 @@ function desenharTabelaLmapa() {
     const classes = [`nivel-${Math.min(l.nivel, 3)}`];
     if (haSelecao) classes.push(M.selecao.has(l.caminho) ? 'selecionada' : selecionada(l.caminho) ? '' : 'apagada');
     return `<tr class="${classes.join(' ')}" data-i="${i}">
-      <td style="padding-left:${8 + (l.nivel - nivelBase) * 20}px">${botao}${escaparHtml(l.nome)}${l.el ? '<span class="tag-el">EL</span>' : ''}</td>
+      <td style="padding-left:${8 + (l.nivel - nivelBase) * 20}px">${botao}${escaparHtml(l.nome)}</td>
       ${COLUNAS_LMAPA.map((c) => celula(l, c, true)).join('')}</tr>`;
   }).join('');
   const nomeTotal = M.drillCaminho.length ? `Total — ${escaparHtml(M.drillCaminho.map((e) => e.nome).join(' › '))}` : 'Total';
@@ -6587,15 +4866,9 @@ const PAGINAS = [
   ['filtros', 'Filtros'],
   ['cat', 'Categorização'],
   ['analise', 'Gráfico e Tabela'],
-  ['pareto', 'Pareto'],
   ['port', 'Portfólio'],
   ['lanc', 'Lançamentos Mercado'],
   ['lmapa', 'Lançamentos Mapa'],
-  ['preco', 'Preço'],
-  ['preco2', 'Preço 2'],
-  ['preco3', 'Preço 3'],
-  ['el', 'EL'],
-  ['elcomp', 'EL Compilado'],
 ];
 
 function montarMenu() {
@@ -6621,5 +4894,3 @@ function marcarMenu(pagina) {
 
 montarMenu(); // no fim do arquivo: a lista PAGINAS já existe
 instalarCapturas(); // botão "Copiar como imagem" em todas as páginas (menos Filtros)
-// caixa suspensa reaproveitada pela página EL Compilado (compilado.js)
-window.componentes = { criarSeletor: criarSeletorPreco };

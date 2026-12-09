@@ -3,20 +3,18 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Dashboard de Mercado Farmacêutico</title>
+  <title>Dashboard de Lançamentos</title>
   <!-- Ao publicar uma nova versão, atualize o número "?v=" nas duas linhas abaixo -->
-  <link rel="stylesheet" href="style.css?v=20261204-4">
+  <link rel="stylesheet" href="style.css?v=20261209-1">
   <script src="https://cdnjs.cloudflare.com/ajax/libs/echarts/5.5.0/echarts.min.js"></script>
-  <script type="module" src="app.js?v=20261204-4"></script>
-  <script type="module" src="el.js?v=20261204-4"></script>
-  <script type="module" src="compilado.js?v=20261204-4"></script>
+  <script type="module" src="app.js?v=20261209-1"></script>
 </head>
 <body>
 
   <!-- ===== Tela de carregamento ===== -->
   <section id="tela-inicial">
     <div class="caixa-inicial">
-      <h1>Dashboard de Mercado Farmacêutico</h1>
+      <h1>Dashboard de Lançamentos</h1>
 
       <div class="aviso-privacidade">
         <strong>🔒 Seus dados não saem do seu computador.</strong>
@@ -58,7 +56,7 @@
   <div id="app" hidden>
     <header class="topo">
       <div class="topo-titulo">
-        <span class="titulo-app">Mercado Farmacêutico</span>
+        <span class="titulo-app">Dashboard de Lançamentos</span>
         <span id="info-arquivo"></span>
       </div>
       <div class="menu-paginas" id="menu-paginas">
@@ -68,9 +66,6 @@
         </button>
         <div class="menu-lista" id="menu-lista" hidden></div>
       </div>
-      <label class="chave-el" title="Inclui os SKUs das ELs e o período projetado MAT+1 em todas as páginas">
-        <input type="checkbox" id="chave-el"> Incluir ELs e MAT+1
-      </label>
       <button class="botao-link" id="btn-trocar">Trocar arquivo</button>
     </header>
 
@@ -247,78 +242,6 @@
       </div>
     </main>
 
-    <!-- Pareto -->
-    <main id="pagina-pareto" class="pagina" hidden>
-      <div class="barra-seletores">
-        <div class="seletor"><span>Gráfico</span><div class="dropdown" id="dd-grafico-par"></div></div>
-        <div class="seletor"><span>Tabela</span><div class="dropdown" id="dd-tabela-par"></div></div>
-        <label>Medida
-          <select id="par-medida">
-            <option value="rcd">RCD</option>
-            <option value="und">UND</option>
-            <option value="rc">RCON</option>
-            <option value="pf">RPF</option>
-          </select>
-        </label>
-        <label>Período
-          <select id="par-periodo">
-            <option value="MAT0">MAT</option>
-            <option value="MAT1">MAT-1</option>
-            <option value="MAT2">MAT-2</option>
-            <option value="MAT3">MAT-3</option>
-            <option value="MAT4">MAT-4</option>
-            <option value="YTD0">YTD</option>
-            <option value="MATP" hidden>MAT+1 (projetado)</option>
-          </select>
-        </label>
-      </div>
-
-      <div class="layout-analise">
-        <aside class="coluna-kpis">
-          <div id="kpis-par"></div>
-          <div class="exibicao">
-            <div class="exibicao-titulo">Exibição</div>
-            <label>Top N <input type="number" id="par-topn" min="1" step="1" placeholder="tudo"></label>
-            <label class="caixa"><input type="checkbox" id="par-outros"> Agrupar o restante como Outros</label>
-            <label class="caixa"><input type="checkbox" id="par-80"> Aglutinar automaticamente (80% da Medida)</label>
-          </div>
-        </aside>
-        <div class="area-principal">
-          <div class="card-grafico">
-            <div class="cab-pareto">
-              <h3 id="titulo-pareto">Pareto</h3>
-              <div class="leg-pareto">
-                <span><i style="background:#6B76A6"></i>A (até 80%)</span>
-                <span><i style="background:#A58BDB"></i>B (80–95%)</span>
-                <span><i style="background:#D3D3D3"></i>C (acima de 95%)</span>
-                <span><i style="background:#5A5A5A"></i>Outros</span>
-                <span><i class="leg-linha"></i>% acumulado</span>
-                <span><i class="leg-80"></i>80%</span>
-              </div>
-            </div>
-            <div class="pareto-rolagem" id="pareto-rolagem"><div class="grafico grafico-pareto" id="grafico-pareto"></div></div>
-          </div>
-          <div id="nota-grafico-par"></div>
-          <div class="card-tabela">
-            <div class="janela-preco"></div>
-            <div class="barra-tabela">
-              <button class="botao-pequeno btn-drill" id="btn-drill-par" title="Ligado: clicar numa linha entra nela (as outras somem) e filtra o gráfico e os cards; ⬆ volta um nível">↘ Drill-down</button>
-              <button class="botao-pequeno btn-subir" id="btn-subir-par" hidden title="Voltar um nível">⬆ Voltar</button>
-              <span class="drill-caminho" id="drill-caminho-par"></span>
-              <button class="botao-pequeno" id="btn-expandir-par">+ Expandir tudo</button>
-              <button class="botao-pequeno" id="btn-recolher-par">− Recolher tudo</button>
-              <button class="botao-pequeno botao-limpar" id="btn-limpar-selecao-par" hidden>✕ Limpar seleção</button>
-              <span id="dica-selecao-par"></span>
-            </div>
-            <div class="tabela-rolagem">
-              <table id="tabela-par"></table>
-            </div>
-            <div id="nota-tabela-par"></div>
-          </div>
-        </div>
-      </div>
-    </main>
-
     <!-- Portfólio -->
     <main id="pagina-port" class="pagina" hidden>
       <div class="barra-seletores">
@@ -339,7 +262,6 @@
             <option value="MAT3">MAT-3</option>
             <option value="MAT4">MAT-4</option>
             <option value="YTD0">YTD</option>
-            <option value="MATP" hidden>MAT+1 (projetado)</option>
           </select>
         </label>
         <label>Mostrar como
@@ -584,211 +506,6 @@
             <div id="nota-tabela-lmapa" class="cat-nota"></div>
           </div>
         </div>
-      </div>
-    </main>
-
-
-    <!-- Página 3: Preço -->
-    <main id="pagina-preco" class="pagina" hidden>
-      <div class="barra-seletores">
-        <div class="seletor"><span>Apresentação index</span><div class="dropdown" id="dd-index"></div></div>
-        <div class="seletor"><span>Concentração</span><div class="dropdown" id="dd-conc"></div></div>
-        <div class="seletor"><span>Quantidade</span><div class="dropdown" id="dd-qtd"></div></div>
-        <label>Período
-          <select id="preco-periodo">
-            <option value="1" data-mensal>Último mês</option>
-            <option value="3" data-mensal>Últimos 3 meses</option>
-            <option value="6" data-mensal selected>Últimos 6 meses</option>
-            <option value="MAT">MAT</option>
-            <option value="YTD">YTD</option>
-            <option value="MATP" hidden>MAT+1 (projetado)</option>
-          </select>
-        </label>
-        <label>Top N <input type="number" id="preco-topn" value="10" min="1" step="1"></label>
-        <label>Top N por
-          <select id="preco-topn-por">
-            <option value="rcd">RCD total</option>
-            <option value="und">UND total</option>
-          </select>
-        </label>
-        <label>Ordenar por
-          <select id="preco-ordem">
-            <option value="rcdU">RCD/UND</option>
-            <option value="pfU">PF/UND</option>
-            <option value="rcU">RC/UND</option>
-          </select>
-        </label>
-        <label class="caixa-clara"><input type="checkbox" id="preco-volume" checked> Mostrar volume</label>
-      </div>
-      <div class="preco-conteudo" data-captura>
-        <h2 id="preco-titulo"></h2>
-        <div class="card-preco">
-          <div id="grafico-preco"></div>
-          <div class="tabela-preco-rolagem"><table id="tabela-preco"></table></div>
-          <div id="preco-rodape"></div>
-        </div>
-      </div>
-    </main>
-
-    <!-- Página 4: Preço 2 -->
-    <main id="pagina-preco2" class="pagina" hidden>
-      <div class="barra-seletores">
-        <div class="seletor"><span>Produto</span><div class="dropdown" id="dd-p2-produto"></div></div>
-        <div class="seletor"><span>Gráfico</span><div class="dropdown" id="dd-p2-apres"></div></div>
-        <div class="seletor" id="p2-tempo"><span>Tempo</span>
-          <input type="text" id="p2-ini-txt" class="caixa-mes" readonly>
-          <div class="duplo-slider">
-            <div id="p2-trilho" class="trilho"></div>
-            <input type="range" id="p2-ini" aria-label="Mês inicial">
-            <input type="range" id="p2-fim" aria-label="Mês final">
-          </div>
-          <input type="text" id="p2-fim-txt" class="caixa-mes" readonly>
-        </div>
-      </div>
-      <div class="layout-analise">
-        <aside class="coluna-kpis"><div id="kpis-p2"></div></aside>
-        <div class="area-principal">
-          <div id="p2-aviso"></div>
-          <div class="card-grafico" id="p2-mensal-card">
-            <h3 class="cab-rcd">Apresentação Desc Longa</h3>
-            <div id="p2-mensal-rolagem" class="rolagem-x"><div id="p2-mensal" class="grafico"></div></div>
-          </div>
-          <div class="nota-ip" id="p2-nota-ip"></div>
-          <div class="card-p2-mats">
-            <div id="p2-legenda"></div>
-            <div class="p2-mats">
-              <div class="card-p2"><h3>PF</h3><div class="grafico-p2" id="p2-pf"></div></div>
-              <div class="card-p2"><h3>RCD</h3><div class="grafico-p2" id="p2-rcd"></div></div>
-              <div class="card-p2"><h3>RC</h3><div class="grafico-p2" id="p2-rc"></div></div>
-              <div class="card-p2"><h3>Desconto Comercial</h3><div class="grafico-p2" id="p2-desc"></div></div>
-            </div>
-          </div>
-        </div>
-      </div>
-    </main>
-
-    <!-- Página 5: Preço 3 -->
-    <main id="pagina-preco3" class="pagina" hidden>
-      <div class="barra-seletores">
-        <div class="seletor"><span>Produto</span><div class="dropdown" id="dd-p3-produto"></div></div>
-        <div class="seletor" id="p3-tempo"><span>Tempo</span>
-          <input type="text" id="p3-ini-txt" class="caixa-mes" readonly>
-          <div class="duplo-slider">
-            <div id="p3-trilho" class="trilho"></div>
-            <input type="range" id="p3-ini" aria-label="Mês inicial">
-            <input type="range" id="p3-fim" aria-label="Mês final">
-          </div>
-          <input type="text" id="p3-fim-txt" class="caixa-mes" readonly>
-        </div>
-        <label>Medida Gráfico 01
-          <select id="p3-medida1">
-            <option value="rc">RC/UND</option>
-            <option value="rcd">RCD/UND</option>
-            <option value="pf">PF/UND</option>
-            <option value="desc">Desc. Com.</option>
-            <option value="margem">Margem PDV</option>
-            <option value="mkup">MKUP DIST</option>
-          </select>
-        </label>
-        <label>Medida Gráfico 02
-          <select id="p3-medida2">
-            <option value="u">Unidades</option>
-            <option value="r">RCD</option>
-            <option value="c">RCON</option>
-            <option value="p">RPF</option>
-          </select>
-        </label>
-      </div>
-      <div class="layout-analise">
-        <aside class="coluna-kpis"><div id="kpis-p3"></div></aside>
-        <div class="area-principal">
-          <div id="p3-aviso"></div>
-          <div class="p3-grade">
-            <div class="p3-graficos">
-              <div class="card-grafico">
-                <h3 class="cab-rcd" id="p3-titulo1">Preço Médio</h3>
-                <div id="p3-rolagem1" class="rolagem-x"><div id="p3-g1" class="grafico-p3"></div></div>
-              </div>
-              <div class="card-grafico">
-                <h3 class="cab-rcd" id="p3-titulo2">Market Share</h3>
-                <div id="p3-rolagem2" class="rolagem-x"><div id="p3-g2" class="grafico-p3"></div></div>
-              </div>
-              <div class="nota-ip" id="p3-nota-ip"></div>
-            </div>
-            <div class="card-legenda p3-card-legenda">
-              <h3>Legenda</h3>
-              <div id="p3-legenda"></div>
-            </div>
-          </div>
-        </div>
-      </div>
-    </main>
-
-    <!-- Página 6: EL (Estudo de Lançamento) -->
-    <main id="pagina-el" class="pagina" hidden>
-      <div class="el-ferramentas" data-barra-captura>
-        <label class="botao botao-principal">📂 Importar EL (arquivo .html)
-          <input type="file" id="el-importar-html" accept=".html,.htm,text/html" multiple hidden>
-        </label>
-        <button type="button" class="botao botao-secundario" id="el-exemplo">Usar EL de exemplo</button>
-        <button type="button" class="botao-pequeno" id="el-exportar">⬇ Exportar ELs</button>
-        <label class="botao-pequeno">⬆ Importar ELs
-          <input type="file" id="el-importar-json" accept=".json,application/json" hidden>
-        </label>
-        <span class="el-aviso">🔒 As ELs ficam salvas só neste navegador. Exporte para não perder.</span>
-        <span id="el-aviso-salvar" class="el-erro"></span>
-      </div>
-      <div class="el-proj">
-        <b>Projeção MAT+1</b>
-        <label>Evolução UND (%) <input type="text" id="el-proj-und" inputmode="decimal"></label>
-        <span class="el-proj-sugtxt" id="el-proj-und-sug"></span>
-        <button type="button" class="botao-pequeno" id="el-proj-und-voltar">Voltar ao sugerido</button>
-        <label>Evolução R$ (%) <input type="text" id="el-proj-rs" inputmode="decimal"></label>
-        <span class="el-proj-sugtxt" id="el-proj-rs-sug"></span>
-        <button type="button" class="botao-pequeno" id="el-proj-rs-voltar">Voltar ao sugerido</button>
-        <span class="el-proj-periodo" id="el-proj-periodo"></span>
-        <span class="el-proj-desligado" id="el-proj-desligado">Para ver as ELs e o MAT+1 nas outras páginas, ligue <b>"Incluir ELs e MAT+1"</b> no topo.</span>
-      </div>
-      <div id="el-listas" hidden></div>
-      <div id="el-subabas" class="el-subabas"></div>
-      <div id="el-resumo" class="el-resumo" hidden></div>
-      <div id="el-vazio" class="el-vazio">
-        Nenhuma EL ainda. Importe um arquivo .html acima ou
-        <button type="button" class="botao-pequeno" id="el-nova-vazio">crie uma EL em branco</button>.
-      </div>
-      <div id="el-folha" class="el-folha" data-captura></div>
-      <div class="el-add"><button type="button" class="botao botao-principal" id="el-nova">+ Adicionar outro SKU (nova EL)</button></div>
-    </main>
-
-    <!-- Página: EL Compilado (OnePage de todas as ELs, A4 paisagem) -->
-    <main id="pagina-elcomp" class="pagina" hidden>
-      <div class="barra-seletores">
-        <div class="seletor"><span>ELs</span><div class="dropdown" id="ec-els"></div></div>
-        <div class="seletor"><span>Visão</span>
-          <div class="ec-alterna" id="ec-visao">
-            <button type="button" class="ativo" data-visao="marca">Marca total</button><button type="button" data-visao="sku">Por SKU</button>
-          </div>
-        </div>
-        <label>Medida <select id="ec-medida"></select></label>
-        <span class="ec-un-linhas" id="ec-un-linhas" hidden>
-          <label class="caixa-clara"><input type="checkbox" id="ec-sellout" checked> Sell-out</label>
-          <label class="caixa-clara"><input type="checkbox" id="ec-sellin" checked> Sell-in</label>
-        </span>
-        <button type="button" class="botao-pequeno ec-imprimir" id="ec-imprimir">🖨 Imprimir / PDF</button>
-      </div>
-      <div class="ec-vazio" id="ec-vazio" hidden>Nenhuma EL ainda. Importe ou crie ELs na página <b>EL</b>.</div>
-      <div class="ec-folha" id="ec-folha" data-captura>
-        <div class="ec-cabecalho"><h2 id="ec-titulo">EL Compilado</h2><span id="ec-subtitulo"></span></div>
-        <div class="ec-cards" id="ec-cards"></div>
-        <div class="ec-graficos">
-          <div class="ec-g ec-g-linhas"><div class="ec-g-in" id="ec-g-linhas"></div></div>
-          <div class="ec-g"><div class="ec-g-in" id="ec-g-barras"></div></div>
-          <div class="ec-legenda-card"><h3>Legenda</h3><div id="ec-legenda"></div></div>
-          <div class="ec-g"><div class="ec-g-in" id="ec-g-estoque"></div></div>
-          <div class="ec-g"><div class="ec-g-in" id="ec-g-dias"></div></div>
-        </div>
-        <table class="ec-tabela" id="ec-tabela"></table>
-        <p class="ec-nota">Valores da Demanda e do Sell-In em milhares (k). Margem Bruta = Fat. Líquido − Sell-In UN × CPV; Margem de Contribuição = Margem Bruta − Investimento (Comercial + MKT). Share UN = Demanda das ELs ÷ (mercado filtrado + ELs); Ano 2 usa o mercado projetado (MAT+1). Clique numa linha da tabela para filtrar os gráficos (Ctrl+clique para várias).</p>
       </div>
     </main>
   </div>
