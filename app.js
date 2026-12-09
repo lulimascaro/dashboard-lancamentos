@@ -1170,7 +1170,7 @@ function desenharGrafico(id, grupos, prefixo, per, totalGeral, tipo, opcoes = {}
 // ----- Tabela (matriz com níveis) -----
 // pu/pp/pr/pc = unidades, PF, RCD e RC somados na janela fixa de 3 meses (preço médio)
 const CAMPOS_TABELA = ['r0', 'r1', 'r4', 'u0', 'u1', 'u4', 'd0', 'pu', 'pp', 'pr', 'pc'];
-const SEP = '\u0001'; // separador interno do "caminho" de cada linha
+const SEP = '§'; // separador interno do "caminho" de cada linha
 
 const COLUNAS_TABELA = (T) => [
   { id: 'r0', titulo: `RCD ${T}`, tipo: 'num', cor: '#6B76A6' },
@@ -2631,8 +2631,9 @@ estado.lanc = {
 };
 estado.lancPendente = true;
 
-const rotuloDimLanc = (k) => (k === LANC ? 'Lançamento' : rotuloDim(k));
-const valorLanc = (it, k) => (k === LANC ? it.unidade : it.d[k]);
+const rotuloDimLanc = (k) => (k === LANC ? 'Lançamento' : k === '__fprev' ? 'Faixa prevista' : k === '__freal' ? 'Faixa real' : rotuloDim(k));
+const valorLanc = (it, k) => (k === LANC ? it.unidade
+  : k === '__fprev' ? nomeFaixaCod(it.fp ?? -2, 'Sem previsão') : k === '__freal' ? nomeFaixaCod(it.fr ?? -2, 'Sem previsão') : it.d[k]);
 // rótulo de um mês da linha do tempo
 const rotuloTempo = (t) => estado.meses[t] ?? '-';
 
@@ -2751,6 +2752,7 @@ async function atualizarLanc() {
     ini: Number($('lanc-ini').value) || 0, fim: Number($('lanc-fim').value),
     aoCorrigirFim: (f) => { $('lanc-fim').value = String(f); },
   });
+  await prepararFaixas(L.dados, $('lanc-data').value, $('lanc-nivel').value === 'marca', Number($('lanc-ini').value) || 0, Number($('lanc-fim').value));
   await aplicarRadar(L.dados, $('lanc-data').value, $('lanc-nivel').value === 'marca', visaoRadar());
   calcularLanc();
   desenharLancTudo();
@@ -3035,9 +3037,17 @@ function completarNoLanc(no) {
   no.desc = no.pfA ? 1 - no.rA / no.pfA : null;
   no.margem = no.rcA ? 1 - no.rA / no.rcA : null;
   no.r0 = no.rA; // Top N / 80% pelo RCD acumulado no horizonte
+  if (no.fp === undefined) { no.fp = -2; no.fr = -2; } // Total e Outros: "—"
 }
 
+const DICA_FP = 'Faixa do Ano 1 prevista no último mês com dado; depois de M12, a prevista em M6 (para comparar com a real)';
+const DICA_FR = 'Faixa do Ano 1 real (RCD de M1 a M12); antes de M12, Em andamento';
+const COLUNAS_FAIXA = [
+  { id: 'fp', titulo: 'Faixa prevista', tipo: 'faixa', dica: DICA_FP },
+  { id: 'fr', titulo: 'Faixa real', tipo: 'faixa', dica: DICA_FR },
+];
 const COLUNAS_LANC = (nAnos) => [
+  ...COLUNAS_FAIXA,
   { id: 'L', titulo: 'Data de lançamento', tipo: 'data' },
   { id: 'meses', titulo: 'Meses desde o lançamento', tipo: 'int' },
   ...Array.from({ length: nAnos }, (_, a) => {
@@ -3085,7 +3095,11 @@ function montarTabelaLanc() {
       no = filho;
     });
   }
-  const completarTudo = (no) => { completarNoLanc(no); no.filhos.forEach(completarTudo); };
+  const completarTudo = (no) => {
+    if (no.nivel >= 0) Object.assign(no, codigosFaixaLinha(L.dados, dims[no.nivel], no.nome));
+    completarNoLanc(no);
+    no.filhos.forEach(completarTudo);
+  };
   completarTudo(raiz);
   L.tabela = { raiz, dims: [...dims] };
   desenharTabelaLanc();
@@ -3163,6 +3177,7 @@ function desenharTabelaLanc() {
       const fim = valido(l.Lfim) && l.Lfim !== v ? ` a ${rotuloTempo(l.Lfim)}` : '';
       return `<span class="lanc-data">${rotuloTempo(v)}${fim}</span>`;
     }
+    if (c.tipo === 'faixa') return htmlFaixaCod(v);
     if (c.tipo === 'int') return inteiro(v);
     if (c.tipo === 'rs') return reais(v);
     if (c.tipo === 'pct' || c.tipo === 'var') return percentual(v);
@@ -3182,6 +3197,7 @@ function desenharTabelaLanc() {
       }
     }
     if (c.tipo === 'var') classes.push(classeSinal(v));
+    if (c.tipo === 'faixa') classes.push('cel-faixa');
     const max = maximos[c.id + '|' + l.nivel];
     const barra = comBarra && c.cor && max > 0 && valido(v) && v > 0;
     if (barra) classes.unshift('cel-barra');
@@ -3196,7 +3212,7 @@ function desenharTabelaLanc() {
   const seta = (id) => (col === id ? (desc ? ' ▼' : ' ▲') : '');
   const titulo = dims.length ? dims.map(rotuloDimLanc).join(' › ') : '(sem dimensão)';
   // duas linhas de cabeçalho: grupos "Ano 1", "Ano 2"… em cima; colunas sem grupo ocupam as duas
-  const th = (c, extra = '') => `<th data-col="${c.id}" class="${col === c.id ? 'ordenada' : ''}"${extra}>${c.titulo}${seta(c.id)}</th>`;
+  const th = (c, extra = '') => `<th data-col="${c.id}" class="${col === c.id ? 'ordenada' : ''}"${c.dica ? ` title="${c.dica}"` : ''}${extra}>${c.titulo}${seta(c.id)}</th>`;
   let linha1 = `<th data-col="nome" rowspan="2" class="${col === 'nome' ? 'ordenada' : ''}">${escaparHtml(titulo)}${seta('nome')}</th>`;
   for (let i = 0; i < colunas.length; i++) {
     const c = colunas[i];
@@ -4438,6 +4454,7 @@ function classificarRadar(itens, N, modelo, marca) {
       info.prev = prever(k);
       if (info.prev) info.faixaPrev = faixaRadar(info.prev.p50);
     }
+    if (k >= 6) { const m6 = prever(6); info.faixaM6 = m6 ? faixaRadar(m6.p50) : -1; } // colunas das tabelas
     if (k >= 2 && k <= 12) { // faixa prevista no mês anterior (para "Mudou de faixa")
       const antes = prever(k - 1);
       if (antes) info.faixaAnt = faixaRadar(antes.p50);
@@ -4467,6 +4484,51 @@ function classificarRadar(itens, N, modelo, marca) {
     porUnidade.set(u.nome, info);
   }
   return { modelo, porUnidade };
+}
+
+// ----- colunas "Faixa prevista" / "Faixa real" das tabelas e bolhas por faixa (Mercado e Mapa) -----
+// códigos: 0 a 4 = faixa (FAIXAS_RADAR); -1 = "Em andamento" (Faixa real antes de M12); -2 = "—" (não é lançamento)
+const FX_PREV = '__fprev';
+const FX_REAL = '__freal';
+const COR_FX_ANDAMENTO = '#BFC5CE';
+const COR_FX_SEM = '#E3E3E3';
+function codigosFaixa(info) {
+  if (!info) return { fp: -2, fr: -2 };
+  // prevista: a do último mês com dado; depois de M12, a prevista em M6 (para comparar com a real)
+  const fp = info.k >= 12 ? info.faixaM6 : info.faixaPrev;
+  return { fp: fp >= 0 ? fp : -2, fr: info.k >= 12 ? info.faixaReal : -1 };
+}
+const nomeFaixaCod = (c, semLancamento = 'Não é lançamento') => (c >= 0 ? FAIXAS_RADAR[c].nome : c === -1 ? 'Em andamento' : semLancamento);
+const corFaixaCod = (c) => (c >= 0 ? FAIXAS_RADAR[c].cor : c === -1 ? COR_FX_ANDAMENTO : COR_FX_SEM);
+// ordem das faixas (comum → super), com "—" e "Em andamento" antes da menor
+const ordemFaixaNome = (nome) => { const i = FAIXAS_RADAR.findIndex((f) => f.nome === nome); return i >= 0 ? i : nome === 'Em andamento' ? -1 : -2; };
+function htmlFaixaCod(c) {
+  if (c === -1) return '<span class="faixa-andamento">Em andamento</span>';
+  if (!(c >= 0)) return '—';
+  return chipFaixaRadar(c);
+}
+// Classifica os lançamentos da página nos DOIS níveis (a linha de Produto mostra a faixa da marca,
+// a de Apresentação a do SKU) e grava em cada SKU lançado os códigos do nível da página (it.fp, it.fr).
+async function prepararFaixas(dados, modo, marca, ini, fim) {
+  if (!dados) return;
+  if (!dados.todos) dados.todos = dados.itens;
+  if (!dados.radar) dados.radar = classificarRadar(dados.todos, dados.N, await historicoRadar(modo, marca), marca);
+  const chave = JSON.stringify(['outroNivel', modo, !marca, ini, fim, clausulaWhere(null)]);
+  let outro = estado.radarCache.get(chave);
+  if (!outro) {
+    const d = await buscarLancamentos({ modo, marca: !marca, ini, fim });
+    outro = classificarRadar(d.itens, d.N, await historicoRadar(modo, !marca), !marca).porUnidade;
+    estado.radarCache.set(chave, outro);
+  }
+  const pagina = dados.radar.porUnidade;
+  dados.faixas = { pagina, marca: marca ? pagina : outro, apres: marca ? outro : pagina };
+  for (const it of dados.todos) Object.assign(it, codigosFaixa(pagina.get(it.unidade)));
+}
+// faixa de uma linha da tabela (ou bolha) pela dimensão do nível: Lançamento, Produto ou Apresentação
+function codigosFaixaLinha(dados, dim, nome) {
+  if (!dados || !dados.faixas) return { fp: -2, fr: -2 };
+  const mapa = dim === LANC ? dados.faixas.pagina : dim === 'produto' ? dados.faixas.marca : dim === 'apres' ? dados.faixas.apres : null;
+  return mapa ? codigosFaixa(mapa.get(nome)) : { fp: -2, fr: -2 };
 }
 
 function passaRadar(info, marca) {
@@ -4810,7 +4872,7 @@ function prepararLmapa() {
   $('lmapa-ini').value = String(N > 12 ? 12 : 0); // padrão: a partir do 13º mês da base (regra de lançamento)
   $('lmapa-fim').value = String(Math.max(0, N - 1));
   const base = [LANC, ...estado.dims.map((d) => d.key)];
-  montarSuspenso('dd-bolhas-lmapa', M.dims, base, () => { M.zoom = null; M.barras = null; limparFiltrosTabelaLmapa(); calcularLmapa(); }, rotuloDimLanc);
+  montarSuspenso('dd-bolhas-lmapa', M.dims, [...base, FX_PREV, FX_REAL], () => { M.zoom = null; M.barras = null; limparFiltrosTabelaLmapa(); calcularLmapa(); }, rotuloDimLanc);
   montarSuspenso('dd-tabela-lmapa', M.dimsTabela, base, () => { M.expandidos = new Set(); limparFiltrosTabelaLmapa(); calcularLmapa(); }, rotuloDimLanc);
 }
 function limparFiltrosTabelaLmapa() {
@@ -4833,6 +4895,7 @@ async function atualizarLmapa() {
     ini: Number($('lmapa-ini').value) || 0, fim: Number($('lmapa-fim').value),
     aoCorrigirFim: (f) => { $('lmapa-fim').value = String(f); },
   });
+  await prepararFaixas(M.dados, $('lmapa-data').value, $('lmapa-nivel').value === 'marca', Number($('lmapa-ini').value) || 0, Number($('lmapa-fim').value));
   await aplicarRadar(M.dados, $('lmapa-data').value, $('lmapa-nivel').value === 'marca', false);
   mostrarResumoRadar();
   M.barras = null; // o mercado das barras é buscado de novo quando preciso
@@ -4863,6 +4926,12 @@ function calcularLmapa() {
   const todos = [...porGrupo].map(([g, lista]) => resumirLmapa(g, lista));
   const regra = aplicarExibicao(todos, M.exib, 'r');
   M.grupos = regra.manter.map((x, i) => ({ ...x, cor: CORES[i % CORES.length] }));
+  // bolhas por faixa: cada bolha com a cor da sua faixa (as mesmas dos corredores do Radar)
+  const dimFaixa = M.dims.length === 1 && (M.dims[0] === FX_PREV || M.dims[0] === FX_REAL);
+  if (dimFaixa) {
+    M.grupos.forEach((g) => { g.cor = corFaixaCod(ordemFaixaNome(g.g) >= -1 ? ordemFaixaNome(g.g) : -2); g.ordemFaixa = ordemFaixaNome(g.g); });
+    M.grupos.sort((a, b) => b.ordemFaixa - a.ordemFaixa);
+  }
   if (regra.outros.length) {
     const lista = regra.outros.flatMap((x) => x.itens);
     lista.forEach((it) => { it.bolha = 'Outros'; });
@@ -4943,6 +5012,10 @@ function desenharGraficoLmapa() {
     const g0 = echarts.init(el);
     estado.graficos['grafico-lmapa'] = g0;
     g0.on('click', (p) => { if (p.seriesType === 'scatter' && p.data && p.data.grupo) clicarBolhaLmapa(p.data.grupo); });
+    // mouse numa bolha: a Legenda destaca a bolha e mostra o mês de vida do lançamento
+    g0.on('mouseover', (p) => { if (p.seriesType === 'scatter') marcarLegendaLmapa(p.seriesName); });
+    g0.on('mouseout', (p) => { if (p.seriesType === 'scatter') marcarLegendaLmapa(null); });
+    g0.on('globalout', () => marcarLegendaLmapa(null));
     // slicers: a faixa visível dos eixos filtra o resto da página (só no gráfico de bolhas)
     g0.on('datazoom', () => { if (tipoGraficoLmapa() !== 'bolhas') return; clearTimeout(M.tempoZoom); M.tempoZoom = setTimeout(lerZoomLmapa, 200); });
   }
@@ -4958,12 +5031,13 @@ function desenharGraficoLmapa() {
   const maxSkus = Math.max(1, ...visiveis.map((g) => g.skus));
   const tamanho = (n) => 14 + 56 * Math.sqrt(n / maxSkus); // área proporcional ao nº de SKUs
   const comRotulo = visiveis.length <= 25;
+  const corPor = corPorLmapa();
   const series = visiveis.map((g) => {
     const apagada = comFiltro && !ativas.has(g.g);
     return {
       name: g.g, type: 'scatter', z: 3,
       itemStyle: {
-        color: g.cor, opacity: apagada ? 0.18 : 0.8,
+        color: corPor ? corFaixaCod(faixaDaBolhaLmapa(g, corPor)) : g.cor, opacity: apagada ? 0.18 : 0.8,
         borderColor: comFiltro && !apagada ? '#2B2B2B' : '#FFFFFF',
         borderWidth: comFiltro && !apagada ? 2 : 1,
       },
@@ -4998,13 +5072,26 @@ function desenharGraficoLmapa() {
     tooltip: {
       trigger: 'item',
       formatter: (p) => {
+        const linhasVida = (x) => {
+          const v = mesesVidaLmapa(x);
+          if (!v.length) return '';
+          if (v.length === 1) return `<br>Mês de vida: <b>${v[0].k}º mês</b>`;
+          return `<br>Mês de vida: <b>${textoMesVidaLmapa(v)}</b><br>` + v.slice(0, 8).map((y) => `&nbsp;· ${escaparHtml(y.nome)}: ${y.k}º mês`).join('<br>')
+            + (v.length > 8 ? `<br>&nbsp;… e mais ${v.length - 8}` : '');
+        };
+        const linhaFaixas = (x) => { // faixas da bolha quando ela é um único Produto / Apresentação / Lançamento
+          const d = dimCorLmapa();
+          if (!d || x.outros) return '';
+          const c = codigosFaixaLinha(M.dados, d, valorLanc(x.itens[0], d));
+          return c.fp === -2 && c.fr === -2 ? '' : `<br>Faixa prevista: <b>${nomeFaixaCod(c.fp, '—')}</b> · Faixa real: <b>${nomeFaixaCod(c.fr, '—')}</b>`;
+        };
         const g = grupos.find((x) => x.g === p.seriesName);
         if (!g) return '';
         return `<b>${escaparHtml(g.g)}</b><br>
           Nº de SKUs: <b>${inteiro(g.skus)}</b> · lançamentos: ${inteiro(g.lancs)}<br>
           RCD: <b>${inteiro(g.r)}</b> (${percentual(divisao(g.r, M.totalGeral.r))})<br>
           UND: <b>${inteiro(g.u)}</b> (${percentual(divisao(g.u, M.totalGeral.u))})<br>
-          RCD/UND: <b>${reais(g.preco)}</b>${g.outros ? `<br>Outros: ${inteiro(g.membros.length)} itens` : ''}`;
+          RCD/UND: <b>${reais(g.preco)}</b>${g.outros ? `<br>Outros: ${inteiro(g.membros.length)} itens` : ''}${linhasVida(g)}${linhaFaixas(g)}`;
       },
     },
     grid: { left: 84, right: 150, top: 24, bottom: 84 },
@@ -5020,12 +5107,15 @@ function desenharGraficoLmapa() {
     series,
   }, true);
   grafico.resize();
-  desenharLegendaLmapa(visiveis.filter(bolhaNaFaixa)); // legenda só com as bolhas dentro da faixa dos eixos
+  if (corPor) desenharLegendaFaixasLmapa(visiveis.filter(bolhaNaFaixa), corPor);
+  else desenharLegendaLmapa(visiveis.filter(bolhaNaFaixa)); // legenda só com as bolhas dentro da faixa dos eixos
   const notas = [];
   if (!M.dados || !M.dados.itens.length) notas.push('Nenhum lançamento no período escolhido (confira "Lançados desde" e os filtros).');
   if (M.escondidos) notas.push(`${inteiro(M.escondidos)} bolhas fora do Top N não aparecem.`);
   if (log && grupos.length < M.grupos.length) notas.push(`${inteiro(M.grupos.length - grupos.length)} bolhas com valor zero não aparecem na escala logarítmica.`);
   if (M.faixa) notas.push(`Faixa dos eixos: UND ${abreviar(M.faixa.x[0])} a ${abreviar(M.faixa.x[1])}; RCD ${abreviar(M.faixa.y[0])} a ${abreviar(M.faixa.y[1])} — cards e tabela consideram só as bolhas dentro dela.`);
+  if ($('lmapa-cor').value !== 'nenhuma' && !corPor) notas.push('"Cor por" faixa vale quando "Bolhas por" é Produto, Apresentação ou Lançamento.');
+  if (corPor) notas.push(`Cor = ${corPor === 'fp' ? 'faixa prevista (último mês com dado; depois de M12, a prevista em M6)' : 'faixa real do Ano 1'}; cinza = ${corPor === 'fr' ? 'em andamento ou ' : ''}não é lançamento no nível da bolha.`);
   notas.push('Arraste as barras dos eixos (ou use a roda do mouse) para aproximar. Tamanho da bolha = nº de SKUs.');
   $('nota-lmapa').textContent = notas.join(' ');
   $('btn-zoom-lmapa').hidden = !M.faixa;
@@ -5079,7 +5169,7 @@ async function carregarBarrasLmapa() {
   const M = estado.lmapa;
   const marca = $('lmapa-nivel').value === 'marca';
   const un = marca ? 'd_produto' : 'd_apres'; // mesma unidade dos lançamentos (Nível)
-  const leg = M.dims.length ? `concat_ws(' | ', ${M.dims.map((k) => (k === LANC ? un : exprDim(k))).join(', ')})` : `'Total'`;
+  const leg = M.dims.length ? `concat_ws(' | ', ${M.dims.map((k) => (k === LANC ? un : k === FX_PREV || k === FX_REAL ? sqlTexto('§' + k) : exprDim(k))).join(', ')})` : `'Total'`;
   const chave = JSON.stringify([M.dims, marca, clausulaWhere(null)]);
   if (M.barras && M.barras.chave === chave) return M.barras;
   const linhas = await consultar(`SELECT ${leg} AS leg, ${un} AS un,
@@ -5127,8 +5217,14 @@ function estagiosLmapa(linhas) {
 async function desenharBarrasLmapa() {
   const M = estado.lmapa;
   const grafico = estado.graficos['grafico-lmapa'];
-  const { linhas } = await carregarBarrasLmapa();
+  const { linhas: brutas } = await carregarBarrasLmapa();
   if (tipoGraficoLmapa() === 'bolhas') return; // trocou enquanto buscava
+  // Legenda por faixa: troca a marca de posição pela faixa da unidade (lançamento da página) ou "Não é lançamento"
+  const porUn = new Map((M.dados ? M.dados.todos || M.dados.itens : []).map((it) => [it.unidade, it]));
+  const linhas = M.dims.some((k) => k === FX_PREV || k === FX_REAL)
+    ? brutas.map((l) => ({ ...l, leg: l.leg.split(' | ').map((p) => (p === '§' + FX_PREV || p === '§' + FX_REAL
+      ? (porUn.has(l.un) ? valorLanc(porUn.get(l.un), p.slice(1)) : 'Não é lançamento') : p)).join(' | ') }))
+    : brutas;
   const estagio = estagiosLmapa(linhas);
   // RCD MAT atual de cada Legenda, por estágio
   const porLeg = new Map();
@@ -5143,6 +5239,8 @@ async function desenharBarrasLmapa() {
   const todos = [...porLeg.values()];
   const regra = aplicarExibicao(todos, M.exib, 'r0'); // Top N / Outros / 80% (pelo RCD)
   const cats = regra.manter.sort((a, b) => b.r0 - a.r0);
+  // Legenda por faixa: categorias na ordem das faixas (super → comum, depois Em andamento e Não é lançamento)
+  if (M.dims.length === 1 && (M.dims[0] === FX_PREV || M.dims[0] === FX_REAL)) cats.sort((a, b) => ordemFaixaNome(b.g) - ordemFaixaNome(a.g));
   if (regra.outros.length) {
     const o = { g: 'Outros', lanc: 0, mad: 0, desc: 0, r0: 0, uns: { lanc: new Set(), mad: new Set(), desc: new Set() } };
     for (const x of regra.outros) { for (const e of ['lanc', 'mad', 'desc']) { o[e] += x[e]; x.uns[e].forEach((u) => o.uns[e].add(u)); } o.r0 += x.r0; }
@@ -5240,6 +5338,52 @@ async function desenharBarrasLmapa() {
   ].filter(Boolean).join(' ');
 }
 
+// mês de vida de cada lançamento (M1 = mês de lançamento; conta até o último mês com dados da base)
+function mesesVidaLmapa(g) {
+  const N = estado.meses.length;
+  const ult = ((estado.janelaPreco && estado.janelaPreco.indices) || []).slice(-1)[0] ?? N - 1;
+  const porLanc = new Map();
+  for (const it of g.itens) if (!porLanc.has(it.unidade)) porLanc.set(it.unidade, Math.max(0, ult - it.L + 1));
+  return [...porLanc].map(([nome, k]) => ({ nome, k })).sort((a, b) => a.k - b.k || a.nome.localeCompare(b.nome, 'pt-BR'));
+}
+function textoMesVidaLmapa(lista) {
+  if (!lista.length) return '';
+  const a = lista[0].k, b = lista[lista.length - 1].k;
+  return a === b ? `${a}º mês` : `do ${a}º ao ${b}º mês`;
+}
+// passar o mouse numa bolha destaca o item na Legenda e mostra em que mês de vida está o lançamento
+function marcarLegendaLmapa(nome) {
+  const el = $('legenda-lmapa');
+  el.querySelectorAll('.leg-item').forEach((item) => {
+    const g = el._grupos && el._grupos[Number(item.dataset.i)];
+    const ativo = !!g && !!g.itens && g.g === nome;
+    item.classList.toggle('em-foco', ativo);
+    const vida = item.querySelector('.leg-vida');
+    if (vida) vida.remove();
+    if (!ativo) return;
+    item.insertAdjacentHTML('beforeend', `<span class="leg-vida">${textoMesVidaLmapa(mesesVidaLmapa(g))}</span>`);
+    item.scrollIntoView({ block: 'nearest' });
+  });
+}
+
+// "Cor por" (só no gráfico de bolhas): vale quando a última dimensão das bolhas é Produto, Apresentação ou Lançamento
+const dimCorLmapa = () => { const d = estado.lmapa.dims[estado.lmapa.dims.length - 1]; return [LANC, 'produto', 'apres'].includes(d) ? d : null; };
+const corPorLmapa = () => { const v = $('lmapa-cor').value; return v === 'nenhuma' || !dimCorLmapa() ? null : v; };
+function faixaDaBolhaLmapa(g, corPor) {
+  if (g.outros || !g.itens.length) return -2;
+  const d = dimCorLmapa();
+  return codigosFaixaLinha(estado.lmapa.dados, d, valorLanc(g.itens[0], d))[corPor];
+}
+// legenda com as cinco faixas (e "Em andamento" / "Não é lançamento" quando aparecem), com o nº de bolhas
+function desenharLegendaFaixasLmapa(grupos, corPor) {
+  const n = new Map();
+  for (const g of grupos) { const c = faixaDaBolhaLmapa(g, corPor); n.set(c, (n.get(c) || 0) + 1); }
+  const codigos = [...FAIXAS_RADAR.map((_, i) => i).reverse(), ...[-1, -2].filter((c) => n.has(c))];
+  $('legenda-lmapa').innerHTML = codigos.map((c) => `<div class="leg-item estatica"><span class="leg-cor" style="background:${corFaixaCod(c)};border-radius:50%;box-shadow:0 0 0 1px #B8C2CE"></span>
+      <span class="leg-nome">${escaparHtml(nomeFaixaCod(c))} <small>${inteiro(n.get(c) || 0)}</small></span></div>`).join('');
+  $('legenda-lmapa')._grupos = null;
+}
+
 function desenharLegendaLmapa(grupos) {
   const M = estado.lmapa;
   $('legenda-lmapa').innerHTML = grupos.map((g, i) => `
@@ -5260,6 +5404,7 @@ $('legenda-lmapa').addEventListener('click', (e) => {
 
 // ----- Tabela (matriz com níveis, como nas outras páginas) -----
 const COLUNAS_LMAPA = [
+  ...COLUNAS_FAIXA,
   { id: 'skus', titulo: 'Nº de SKUs', tipo: 'int' },
   { id: 'lancs', titulo: 'Nº de lançamentos', tipo: 'int' },
   { id: 'L', titulo: 'Primeiro lançamento', tipo: 'data' },
@@ -5286,7 +5431,8 @@ function montarTabelaLmapa() {
   }
   Object.assign(raiz, resumirLmapa('Total', raiz.lista));
   const completarTudo = (no) => {
-    if (no !== raiz) Object.assign(no, resumirLmapa(no.nome, no.lista));
+    if (no !== raiz) Object.assign(no, resumirLmapa(no.nome, no.lista), codigosFaixaLinha(M.dados, dims[no.nivel], no.nome));
+    else Object.assign(no, { fp: -2, fr: -2 });
     no.msR = divisao(no.r, raiz.r);
     no.msU = divisao(no.u, raiz.u);
     no.filhos.forEach(completarTudo);
@@ -5327,6 +5473,7 @@ function desenharTabelaLmapa() {
   const texto = (l, c) => {
     const v = l[c.id];
     if (c.tipo === 'data') return valido(v) ? rotuloTempo(v) : '-';
+    if (c.tipo === 'faixa') return htmlFaixaCod(v);
     if (c.tipo === 'rs') return reais(v);
     if (c.tipo === 'pct') return percentual(v);
     return inteiro(v);
@@ -5337,7 +5484,7 @@ function desenharTabelaLmapa() {
     if (barra && c.cor && max > 0 && valido(v) && v > 0) {
       return `<td class="cel-barra"><div class="barra" style="width:${Math.min(100, (v / max) * 100)}%;background:${c.cor}"></div><span>${texto(l, c)}</span></td>`;
     }
-    return `<td>${texto(l, c)}</td>`;
+    return `<td${c.tipo === 'faixa' ? ' class="cel-faixa"' : ''}>${texto(l, c)}</td>`;
   };
   const seta = (id) => (col === id ? (desc ? ' ▼' : ' ▲') : '');
   const titulo = dims.length ? dims.map(rotuloDimLanc).join(' › ') : '(sem dimensão)';
@@ -5357,7 +5504,7 @@ function desenharTabelaLmapa() {
   }).join('');
   const nomeTotal = M.drillCaminho.length ? `Total — ${escaparHtml(M.drillCaminho.map((e) => e.nome).join(' › '))}` : 'Total';
   $('tabela-lmapa').innerHTML = `<thead><tr><th data-col="nome" class="${col === 'nome' ? 'ordenada' : ''}">${escaparHtml(titulo)}${seta('nome')}</th>
-      ${COLUNAS_LMAPA.map((c) => `<th data-col="${c.id}" class="${col === c.id ? 'ordenada' : ''}">${c.titulo}${seta(c.id)}</th>`).join('')}</tr></thead>
+      ${COLUNAS_LMAPA.map((c) => `<th data-col="${c.id}" class="${col === c.id ? 'ordenada' : ''}"${c.dica ? ` title="${c.dica}"` : ''}>${c.titulo}${seta(c.id)}</th>`).join('')}</tr></thead>
     <tbody>${corpo || `<tr><td colspan="${COLUNAS_LMAPA.length + 1}" class="cat-vazio">Nenhum lançamento na faixa escolhida.</td></tr>`}</tbody>
     <tfoot><tr><td>${nomeTotal}</td>${COLUNAS_LMAPA.map((c) => celula(baseDrill, c, false)).join('')}</tr></tfoot>`;
   $('btn-expandir-lmapa').hidden = $('btn-recolher-lmapa').hidden = dims.length < 2;
@@ -5443,6 +5590,7 @@ function lerExibicaoLmapa() {
 $('lmapa-valores').addEventListener('change', () => { estado.lmapa.zoom = null; estado.lmapa.faixa = null; calcularLmapa(); });
 $('lmapa-log').addEventListener('change', () => { estado.lmapa.zoom = null; estado.lmapa.faixa = null; limparFiltrosTabelaLmapa(); aplicarFaixaLmapa(); });
 $('lmapa-ref').addEventListener('change', desenharGraficoLmapa);
+$('lmapa-cor').addEventListener('change', desenharGraficoLmapa);
 ['lmapa-tipo', 'lmapa-desc', 'lmapa-linha-skus'].forEach((id) => $(id).addEventListener('change', desenharGraficoLmapa));
 $('lmapa-topn').addEventListener('input', lerExibicaoLmapa);
 ['lmapa-outros', 'lmapa-80'].forEach((id) => $(id).addEventListener('change', lerExibicaoLmapa));
