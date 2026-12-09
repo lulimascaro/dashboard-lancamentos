@@ -133,6 +133,26 @@ próximo da mediana da faixa. O bloco "Benchmarks das faixas" lista n, mediana, 
 - **Mudou de faixa**: lançamentos (entre M2 e M12) cuja faixa prevista subiu ou desceu em relação à previsão
   do mês anterior.
 
+**Faixas nas tabelas e nas bolhas**
+
+- As tabelas da **Lançamentos Mercado** e da **Lançamentos Mapa** têm, logo depois da primeira coluna, as colunas
+  **Faixa prevista** e **Faixa real**. A faixa segue o nível da linha: a linha de Produto mostra a faixa da marca
+  (regra de lançamento no nível Produto/Marca), a de Apresentação a do SKU e a de Lançamento a do nível escolhido
+  em "Nível". Linhas de outras dimensões (Corporação, Categoria…), o Total e produtos que não são lançamento
+  (por exemplo, a marca antiga de uma extensão de linha) mostram "—".
+- **Faixa real**: preenchida quando o lançamento completou o Ano 1 (M12); antes disso, "Em andamento".
+- **Faixa prevista**: a do último mês com dado. Depois de M12, mostra a faixa que foi prevista em M6, para comparar
+  o previsto com o real.
+- As duas colunas ordenam na ordem das faixas (Lançamento comum → Super lançamento), não em ordem alfabética.
+  Elas entram no "Copiar como imagem". As tabelas dessas páginas não têm exportação para arquivo.
+- Na Lançamentos Mapa, a caixa **Legenda** (as "bolhas por") tem as opções **Faixa prevista** e **Faixa real**:
+  cada bolha é uma faixa, somando os lançamentos dela (mesmos eixos; tamanho = nº de SKUs lançados). No modo
+  de barras empilhadas, as mesmas opções viram categorias do eixo; o que não é lançamento fica em "Não é lançamento".
+- **Cor por** (Nenhuma, Faixa prevista, Faixa real), no gráfico de bolhas: com bolhas por Produto, Apresentação ou
+  Lançamento, cada bolha ganha a cor da sua faixa e a legenda mostra as cinco faixas (com o nº de bolhas).
+  As cores são as mesmas dos corredores do Radar, em escala crescente do comum ao super; cinza = Em andamento
+  ou não é lançamento.
+
 ## Taxonomia (Categoria 01–05) e página Categorização
 
 As colunas **CLASSIF. GERAL N1–N5** podem vir de um arquivo separado da base de valores (CSV com ";":

@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Dashboard de Lançamentos</title>
   <!-- Ao publicar uma nova versão, atualize o número "?v=" nas duas linhas abaixo -->
-  <link rel="stylesheet" href="style.css?v=20261209-4">
+  <link rel="stylesheet" href="style.css?v=20261209-5">
   <script src="https://cdnjs.cloudflare.com/ajax/libs/echarts/5.5.0/echarts.min.js"></script>
-  <script type="module" src="app.js?v=20261209-4"></script>
+  <script type="module" src="app.js?v=20261209-5"></script>
 </head>
 <body>
 
@@ -509,6 +509,13 @@
             <option value="30">30% vs pico</option>
             <option value="50" selected>50% vs pico</option>
             <option value="70">70% vs pico</option>
+          </select>
+        </label>
+        <label class="lmapa-so-bolhas">Cor por
+          <select id="lmapa-cor">
+            <option value="nenhuma" selected>Nenhuma</option>
+            <option value="fp">Faixa prevista</option>
+            <option value="fr">Faixa real</option>
           </select>
         </label>
         <label class="caixa-clara lmapa-so-bolhas"><input type="checkbox" id="lmapa-log"> Escala logarítmica</label>
