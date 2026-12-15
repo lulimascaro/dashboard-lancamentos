@@ -93,9 +93,17 @@ cedo, entre M2 e M6, em que faixa de faturamento cada lançamento vai fechar o A
 
 **Histórico** (base dos cálculos): todos os lançamentos com M1 dentro da base e pelo menos 12 meses de
 dados, **inclusive os descontinuados depois** (sem eles a previsão fica otimista). Na regra padrão, é a
-mesma regra da página sem exigir venda no último mês. O histórico respeita os filtros da página Filtros
-(categoria, corporação etc.) e ignora o período "Lançados desde … até". O n usado aparece no topo do Radar
-e ao lado dos filtros. A lista de monitoramento continua com a regra atual da página.
+mesma regra da página sem exigir venda no último mês. O histórico é **sempre o mercado inteiro**: ignora
+os filtros da página Filtros (categoria, corporação, produto etc.) e o período "Lançados desde … até". O n
+usado aparece no topo do Radar e ao lado dos filtros. A lista de monitoramento continua com a regra atual da página.
+
+**Classificação de mercado**: as faixas são faixas de valor dos lançamentos do mercado, não da categoria. Por
+isso, a faixa de cada lançamento (prevista e real) é calculada sempre com o mercado inteiro, no nível escolhido
+em "Nível": em Apresentação, o Ano 1 é o do SKU; em Produto/Marca, o da marca inteira (todas as apresentações,
+mesmo as que um filtro deixaria de fora). A página Filtros só escolhe quais lançamentos aparecem: filtrar um
+produto mostra a mesma faixa que ele tem sem filtro. Todo lançamento tem faixa prevista desde M1 e faixa real a
+partir de M12. Uma marca só fica sem faixa ("—") quando, no mercado inteiro, ela não é lançamento (por exemplo,
+quando já vendia antes por outra apresentação).
 
 **Previsão do Ano 1 (multiplicador de curva)**
 
