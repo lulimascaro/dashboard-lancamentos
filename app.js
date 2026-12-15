@@ -563,7 +563,6 @@ function aoMudarFiltro() {
 let versaoAtualizacao = 0;
 async function atualizarTudo() {
   const versao = ++versaoAtualizacao;
-  estado.radarCache.clear(); // filtros ou taxonomia mudaram: o histórico do Radar é refeito
   // Cascata: as opções de cada filtro consideram os filtros dos OUTROS
   const novas = {};
   for (const d of estado.dims) {
@@ -2698,7 +2697,7 @@ const descricaoCriterioLanc = (modo) => (modo === 'regra'
   ? 'sem demanda nos 12 primeiros meses da base, com demanda a partir do 13º e ainda com demanda no último mês'
   : modo === 'venda' ? '1º mês com venda' : 'data de cadastro');
 
-async function buscarLancamentos({ modo, marca, ini, fim, aoCorrigirFim }) {
+async function buscarLancamentos({ modo, marca, ini, fim, aoCorrigirFim, semFiltro = false }) {
   const N = estado.meses.length;
   if (!Number.isFinite(fim)) fim = N - 1;
   if (ini > fim) { fim = ini; if (aoCorrigirFim) aoCorrigirFim(fim); }
@@ -2711,7 +2710,7 @@ async function buscarLancamentos({ modo, marca, ini, fim, aoCorrigirFim }) {
     for (const m of ['rcd', 'und', 'pf', 'rc']) valores.push(`${m}_m${t} AS ${m}_${t}`);
     mercado.push(`SUM(und_m${t}) AS u_${t}`, `SUM(rcd_m${t}) AS r_${t}`);
   }
-  const where = clausulaWhere(null);
+  const where = semFiltro ? '' : clausulaWhere(null); // semFiltro: mercado inteiro (classificação do Radar)
   const [linhas, [merc]] = await Promise.all([
     consultar(`WITH b AS (
         SELECT *, ${crit.lancSku} AS l_sku, ${unidade} AS unidade, ${crit.colunas} FROM fato ${where}
@@ -2752,7 +2751,7 @@ async function atualizarLanc() {
     ini: Number($('lanc-ini').value) || 0, fim: Number($('lanc-fim').value),
     aoCorrigirFim: (f) => { $('lanc-fim').value = String(f); },
   });
-  await prepararFaixas(L.dados, $('lanc-data').value, $('lanc-nivel').value === 'marca', Number($('lanc-ini').value) || 0, Number($('lanc-fim').value));
+  await prepararFaixas(L.dados, $('lanc-data').value, $('lanc-nivel').value === 'marca');
   await aplicarRadar(L.dados, $('lanc-data').value, $('lanc-nivel').value === 'marca', visaoRadar());
   calcularLanc();
   desenharLancTudo();
@@ -4313,9 +4312,11 @@ const filtrosRadarAtivos = () => {
 const visaoRadar = () => $('lanc-visao').value === 'radar';
 
 // ----- histórico e modelo (multiplicadores, backtest e benchmarks) -----
+// O histórico é SEMPRE o mercado inteiro (sem os filtros da página Filtros): a faixa de um lançamento
+// é a mesma em qualquer filtro. Os filtros só escolhem quais lançamentos aparecem.
 async function historicoRadar(modo, marca) {
-  const where = clausulaWhere(null);
-  const chave = JSON.stringify([modo, marca, where]);
+  const where = '';
+  const chave = JSON.stringify(['historico', modo, marca]);
   if (estado.radarCache.has(chave)) return estado.radarCache.get(chave);
   const crit = exprMesLancSku(modo);
   const ult = crit.ult;
@@ -4507,22 +4508,26 @@ function htmlFaixaCod(c) {
   if (!(c >= 0)) return '—';
   return chipFaixaRadar(c);
 }
-// Classifica os lançamentos da página nos DOIS níveis (a linha de Produto mostra a faixa da marca,
-// a de Apresentação a do SKU) e grava em cada SKU lançado os códigos do nível da página (it.fp, it.fr).
-async function prepararFaixas(dados, modo, marca, ini, fim) {
+// Classificação de mercado: todos os lançamentos da base (sem os filtros da página Filtros e sem o período
+// "Lançados desde"), com o Ano 1 do nível pedido: Apresentação = o SKU; Produto/Marca = a marca inteira.
+async function classificacaoMercado(modo, marca) {
+  const chave = JSON.stringify(['mercado', modo, marca]);
+  if (estado.radarCache.has(chave)) return estado.radarCache.get(chave);
+  const modelo = await historicoRadar(modo, marca);
+  const d = await buscarLancamentos({ modo, marca, ini: 0, fim: estado.meses.length - 1, semFiltro: true });
+  const r = { modelo, porUnidade: classificarRadar(d.itens, d.N, modelo, marca).porUnidade };
+  estado.radarCache.set(chave, r);
+  return r;
+}
+// Faixas dos lançamentos da página nos DOIS níveis (a linha de Produto mostra a faixa da marca,
+// a de Apresentação a do SKU), pela lógica de mercado; grava em cada SKU lançado os códigos do nível da página.
+async function prepararFaixas(dados, modo, marca) {
   if (!dados) return;
   if (!dados.todos) dados.todos = dados.itens;
-  if (!dados.radar) dados.radar = classificarRadar(dados.todos, dados.N, await historicoRadar(modo, marca), marca);
-  const chave = JSON.stringify(['outroNivel', modo, !marca, ini, fim, clausulaWhere(null)]);
-  let outro = estado.radarCache.get(chave);
-  if (!outro) {
-    const d = await buscarLancamentos({ modo, marca: !marca, ini, fim });
-    outro = classificarRadar(d.itens, d.N, await historicoRadar(modo, !marca), !marca).porUnidade;
-    estado.radarCache.set(chave, outro);
-  }
-  const pagina = dados.radar.porUnidade;
-  dados.faixas = { pagina, marca: marca ? pagina : outro, apres: marca ? outro : pagina };
-  for (const it of dados.todos) Object.assign(it, codigosFaixa(pagina.get(it.unidade)));
+  const [pag, outro] = await Promise.all([classificacaoMercado(modo, marca), classificacaoMercado(modo, !marca)]);
+  if (!dados.radar) dados.radar = pag;
+  dados.faixas = { pagina: pag.porUnidade, marca: marca ? pag.porUnidade : outro.porUnidade, apres: marca ? outro.porUnidade : pag.porUnidade };
+  for (const it of dados.todos) Object.assign(it, codigosFaixa(pag.porUnidade.get(it.unidade)));
 }
 // faixa de uma linha da tabela (ou bolha) pela dimensão do nível: Lançamento, Produto ou Apresentação
 function codigosFaixaLinha(dados, dim, nome) {
@@ -4549,22 +4554,19 @@ async function aplicarRadar(dados, modo, marca, sempre) {
   if (!dados.todos) dados.todos = dados.itens;
   const ativos = filtrosRadarAtivos();
   if (!ativos && !sempre) { dados.itens = dados.todos; return; }
-  if (!dados.radar) {
-    const modelo = await historicoRadar(modo, marca);
-    dados.radar = classificarRadar(dados.todos, dados.N, modelo, marca);
-  }
+  if (!dados.radar) dados.radar = await classificacaoMercado(modo, marca);
   dados.itens = ativos ? dados.todos.filter((it) => passaRadar(dados.radar.porUnidade.get(it.unidade), marca)) : dados.todos;
 }
 
 function textoHistoricoRadar(modelo) {
   const n = modelo.hist.length;
-  let t = `Histórico: ${inteiro(n)} lançamento${n === 1 ? '' : 's'} com M1 na base e 12 meses de dados (inclusive descontinuados), com os filtros da página Filtros`;
+  let t = `Histórico: ${inteiro(n)} lançamento${n === 1 ? '' : 's'} com M1 na base e 12 meses de dados (inclusive descontinuados), no mercado inteiro (sem os filtros da página Filtros)`;
   if (modelo.porTipo) t += ` — ${TIPOS_RADAR.map((x, i) => `${x}: ${inteiro(modelo.porTipo[i].n)}`).join(', ')}`;
   return t + '.';
 }
 function avisosRadar(modelo) {
   const a = [];
-  if (!modelo.hist.length) a.push('Sem lançamentos no histórico com estes filtros: não há previsão, backtest nem benchmarks.');
+  if (!modelo.hist.length) a.push('Sem lançamentos com 12 meses de dados na base: não há previsão, backtest nem benchmarks.');
   if (modelo.porTipo) {
     const poucos = TIPOS_RADAR.filter((_, i) => modelo.porTipo[i].n < MIN_TIPO_RADAR);
     if (poucos.length) a.push(`${poucos.join(' e ')}: menos de ${MIN_TIPO_RADAR} lançamentos no histórico; ${poucos.length > 1 ? 'usam' : 'usa'} os multiplicadores de todos os lançamentos juntos.`);
@@ -4895,7 +4897,7 @@ async function atualizarLmapa() {
     ini: Number($('lmapa-ini').value) || 0, fim: Number($('lmapa-fim').value),
     aoCorrigirFim: (f) => { $('lmapa-fim').value = String(f); },
   });
-  await prepararFaixas(M.dados, $('lmapa-data').value, $('lmapa-nivel').value === 'marca', Number($('lmapa-ini').value) || 0, Number($('lmapa-fim').value));
+  await prepararFaixas(M.dados, $('lmapa-data').value, $('lmapa-nivel').value === 'marca');
   await aplicarRadar(M.dados, $('lmapa-data').value, $('lmapa-nivel').value === 'marca', false);
   mostrarResumoRadar();
   M.barras = null; // o mercado das barras é buscado de novo quando preciso
